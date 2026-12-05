@@ -7,6 +7,15 @@ type: software
 license: MIT
 repository-code: >-
   https://github.com/jmyoun07/kcyps-smartphone-overdependence-prediction
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.24867459
+    description: Concept DOI, resolving to the latest version
+  - type: doi
+    value: 10.5281/zenodo.24867460
+    description: DOI of release v1.0.0
+version: v1.0.0
+date-released: '2026-12-05'
 authors:
   - family-names: Song
     given-names: Dahyun
