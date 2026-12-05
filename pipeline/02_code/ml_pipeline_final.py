@@ -1,10 +1,119 @@
+"""
+==============================================================================
+KCYPS 2018 — Longitudinal Prediction of Adolescent Smartphone Overdependence
+==============================================================================
+Final model implementation accompanying the manuscript.
+
+Design (pre-registered)
+-----------------------
+Data
+    Korean Children and Youth Panel Survey (KCYPS) 2018, two cohorts:
+      * Elementary Grade-1 panel (m1): waves 1–4
+      * Elementary Grade-4 panel (e4): waves 4–7
+    The two cohorts are pooled and matched on grade (G7–G10).
+
+Target
+    Smartphone Addiction Proneness Scale (SAPS, Kim et al., 2014; 15 items,
+    4 sub-factors). Official cut-offs from the National Information Society
+    Agency (2017) classify each adolescent at each wave as:
+        High-risk : sum >= 31 (Grade 4) or >= 32 (Grade 5+)
+        Potential : 22-30  (Grade 4) or 25-31 (Grade 5+)
+        General   : sum <  22 (Grade 4) or <  25 (Grade 5+)
+    The classification task is binary General (0) vs. High-risk (1);
+    Potential-risk records are excluded so the contrast represents the
+    clinical decision boundary used in Korean public health policy.
+
+Transition modelling
+    Each row is one (ID, wave) transition: features measured at wave t are
+    used to predict the SAPS classification at wave t+1. The prior-wave
+    high-risk indicator is carried forward as one of the input features.
+
+Feature set
+    37 conceptual variables drawn from validated KCYPS 2018 instruments
+    (psychological batteries, time-use diary, family/education/delinquency
+    batteries, parent psychological and demographic batteries, household
+    indicators) plus three engineered temporal indicators (wave index,
+    cohort source, prior-wave high-risk indicator). Conceptual variables
+    expand to 455 item-level columns that enter the model directly.
+    Full mapping in Supplementary Table 1.
+
+Train / test split
+    GroupShuffleSplit 80% / 20% by adolescent ID (random_state = 42), so no
+    individual appears in both training and held-out test sets.
+
+Cross-validation
+    Within the 80% training set:
+      * Hyperparameter search : 3-fold StratifiedGroupKFold (inner CV)
+      * Out-of-fold reporting : 5-fold StratifiedGroupKFold (outer CV)
+    Group key is adolescent ID — preserves longitudinal grouping under CV.
+
+Class imbalance
+    SMOTE+ENN hybrid (Batista, Prati, & Monard, 2004) is fitted **inside an
+    imblearn Pipeline so that the resampler is only applied to the training
+    fold of each split**, never to the validation fold or to the held-out
+    test set. This prevents leakage from the synthetic minority samples
+    into the evaluation data.
+
+Models
+    Six classifiers are tuned independently:
+      XGBoost, LightGBM, CatBoost, Random Forest, Extra Trees,
+      Logistic Regression with elastic-net penalty.
+
+Hyperparameter optimisation
+    Optuna with TPE sampler + Median pruner. 80 trials per model.
+    Objective: 3-fold CV ROC-AUC on the training set.
+
+Decision threshold
+    The binary classification threshold is selected separately for each
+    model on the 5-fold out-of-fold predictions of the training set as the
+    value maximising F1, then frozen and applied to the held-out test set.
+
+Reporting
+    Held-out test metrics: ROC-AUC, PR-AUC, F1, MCC, Brier score, accuracy,
+    sensitivity, specificity, PPV, NPV, confusion matrix.
+    95% confidence intervals from 500 bootstrap resamples.
+    Per-grade-transition (G7->G8, G8->G9, G9->G10) metrics also reported.
+
+Interpretability
+    SHAP values (TreeExplainer) computed for the best-performing model on
+    a 1,000-sample subset of the held-out test set; top-25 features ranked
+    by mean |SHAP|.
+
+Reproducibility
+    Single global seed = 42. Optuna sampler seeded. Resampler seeded.
+    Bootstrap RNG seeded. CV splitters seeded.
+
+Outputs (ML_Results_v8/)
+    model_performance.csv       per-model held-out metrics with 95% CI
+    transition_performance.csv  per-grade-transition metrics
+    best_hyperparameters.json   Optuna best params per model
+    thresholds.json             OOF-tuned F1-optimal thresholds
+    shap_top25.csv              SHAP top-25 features for best model
+    test_predictions.csv        held-out predicted probabilities
+    figs/fig1_roc.png           held-out ROC curves
+    figs/fig2_pr.png            held-out precision-recall curves
+    figs/fig3_calibration.png   held-out reliability diagrams
+    figs/fig4_optuna.png        per-model optimisation history
+    figs/fig5_transition_auc.png per-grade-transition AUC bar chart
+    figs/fig6_shap.png          SHAP top-25 bar (best model)
+    figs/fig7_shap_beeswarm.png SHAP beeswarm summary (best model)
+==============================================================================
+"""
+
 from __future__ import annotations
 
+# --- pipeline bundle: paths resolved relative to this folder ---
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths
 
 
+# ---------------------------------------------------------------------------
+# Numba stub — Windows AppLocker on this workstation blocks the numba JIT
+# DLL. Imbalanced-learn imports numba transitively for some cleaning steps,
+# so we provide a no-op stub before any other import. This is purely an
+# environment workaround and has no effect on model behaviour.
+# ---------------------------------------------------------------------------
 import sys, types
 if "numba" not in sys.modules:
     numba = types.ModuleType("numba"); numba.__path__ = []
@@ -26,6 +135,7 @@ if "numba" not in sys.modules:
                         "numba.core": core, "numba.core.types": coretypes})
     numba.typed = typed; numba.core = core
 
+# ---------------------------------------------------------------------------
 import io, os, json, time, warnings
 sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8",
                               errors="replace", write_through=True)
@@ -59,16 +169,23 @@ import shap
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
+# =============================================================================
+# Configuration
+# =============================================================================
 SEED            = 42
-N_TRIALS        = 80
-N_FOLDS_INNER   = 3
-N_FOLDS_OUTER   = 5
-TEST_SIZE       = 0.20
+N_TRIALS        = 80          # Optuna trials per model
+N_FOLDS_INNER   = 3           # CV folds for hyperparameter search
+N_FOLDS_OUTER   = 5           # CV folds for OOF threshold selection
+TEST_SIZE       = 0.20        # held-out test fraction (by ID)
 OUT             = _paths.RERUN_DIR
 FIG_DIR         = _paths.RERUN_FIGS
 os.makedirs(OUT, exist_ok=True)
 os.makedirs(FIG_DIR, exist_ok=True)
 
+
+# =============================================================================
+# Data
+# =============================================================================
 print(">>> Loading transitions.pkl")
 df = _paths.load_transitions()
 feat_cols = [c for c in df.columns if c not in ("y", "ID", "TRANSITION")]
@@ -81,6 +198,7 @@ print(f"    transitions = {len(df)}")
 print(f"    features    = {len(feat_cols)}")
 print(f"    positive prevalence = {y_all.mean()*100:.2f}%")
 
+# 80 / 20 train / test split by adolescent ID
 gss = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=SEED)
 tr_idx, te_idx = next(gss.split(X_all, y_all, groups=ids_all))
 X_tr, X_te = X_all[tr_idx], X_all[te_idx]
@@ -91,7 +209,14 @@ t_te       = trans_all[te_idx]
 print(f"    train n={len(y_tr)} (pos={y_tr.sum()}, {y_tr.mean()*100:.2f}%)")
 print(f"    test  n={len(y_te)} (pos={y_te.sum()}, {y_te.mean()*100:.2f}%)")
 
+
+# =============================================================================
+# Pipeline construction
+# =============================================================================
 def pipeline_tree(model):
+    """Tree-model pipeline: median imputation -> SMOTE+ENN -> classifier.
+    SMOTE+ENN is wrapped by imblearn Pipeline so it is applied only to
+    each training fold during cross-validation."""
     return ImbPipeline([
         ("imp",       SimpleImputer(strategy="median")),
         ("smote_enn", SMOTEENN(random_state=SEED)),
@@ -99,6 +224,8 @@ def pipeline_tree(model):
     ])
 
 def pipeline_linear(model):
+    """Linear-model pipeline: median imputation -> standardisation ->
+    SMOTE+ENN -> classifier."""
     return ImbPipeline([
         ("imp",       SimpleImputer(strategy="median")),
         ("sc",        StandardScaler()),
@@ -106,7 +233,9 @@ def pipeline_linear(model):
         ("clf",       model),
     ])
 
+
 def cv_oof(pipe_factory, params, X, y, groups, n_folds):
+    """StratifiedGroupKFold out-of-fold probability predictions."""
     skf = StratifiedGroupKFold(n_splits=n_folds, shuffle=True, random_state=SEED)
     oof = np.zeros(len(y), dtype=float)
     for tr, va in skf.split(X, y, groups=groups):
@@ -115,6 +244,11 @@ def cv_oof(pipe_factory, params, X, y, groups, n_folds):
         oof[va] = pipe.predict_proba(X[va])[:, 1]
     return oof
 
+
+# =============================================================================
+# Search spaces (no class_weight / scale_pos_weight: SMOTE+ENN handles
+# imbalance at the sample level)
+# =============================================================================
 def space_xgb(trial):
     return dict(
         n_estimators     = trial.suggest_int  ("n_estimators",     200, 1200),
@@ -133,6 +267,7 @@ def build_xgb(params):
         **params, random_state=SEED, eval_metric="auc",
         tree_method="hist", n_jobs=-1, verbosity=0)
 
+
 def space_lgb(trial):
     return dict(
         n_estimators      = trial.suggest_int  ("n_estimators",      200, 1200),
@@ -150,6 +285,7 @@ def build_lgb(params):
     return lgb.LGBMClassifier(
         **params, random_state=SEED, n_jobs=-1, verbose=-1)
 
+
 def space_cat(trial):
     return dict(
         iterations          = trial.suggest_int  ("iterations",          200, 1200),
@@ -166,6 +302,7 @@ def build_cat(params):
         **params, random_seed=SEED, verbose=0,
         allow_writing_files=False, thread_count=-1)
 
+
 def space_rf(trial):
     return dict(
         n_estimators      = trial.suggest_int  ("n_estimators",      200, 800),
@@ -177,6 +314,7 @@ def space_rf(trial):
 
 def build_rf(params):
     return RandomForestClassifier(**params, random_state=SEED, n_jobs=-1)
+
 
 def space_et(trial):
     return dict(
@@ -190,6 +328,7 @@ def space_et(trial):
 def build_et(params):
     return ExtraTreesClassifier(**params, random_state=SEED, n_jobs=-1)
 
+
 def space_lr(trial):
     return dict(
         C        = trial.suggest_float("C",        1e-3, 10.0, log=True),
@@ -201,6 +340,7 @@ def build_lr(params):
         penalty="elasticnet", solver="saga", max_iter=3000,
         random_state=SEED, n_jobs=-1, **params)
 
+
 MODELS = {
     "XGBoost":      ("tree",   space_xgb, build_xgb),
     "LightGBM":     ("tree",   space_lgb, build_lgb),
@@ -210,11 +350,17 @@ MODELS = {
     "LogRegEN":     ("linear", space_lr,  build_lr),
 }
 
+
+# =============================================================================
+# Metric helpers
+# =============================================================================
 def tune_threshold_f1(y_true, y_prob):
+    """Grid-search threshold on OOF probabilities maximising F1."""
     grid = np.linspace(0.01, 0.99, 99)
     f1s = [f1_score(y_true, (y_prob >= t).astype(int), zero_division=0) for t in grid]
     best = int(np.argmax(f1s))
     return float(grid[best]), float(f1s[best])
+
 
 def bootstrap_ci(metric_fn, y_true, y_prob, n_boot=500, seed=SEED):
     rng = np.random.default_rng(seed)
@@ -228,6 +374,7 @@ def bootstrap_ci(metric_fn, y_true, y_prob, n_boot=500, seed=SEED):
             continue
     vals = np.asarray(vals)
     return float(np.percentile(vals, 2.5)), float(np.percentile(vals, 97.5))
+
 
 def full_metrics(y_true, y_prob, thr):
     y_pred = (y_prob >= thr).astype(int)
@@ -251,6 +398,10 @@ def full_metrics(y_true, y_prob, thr):
         "threshold": thr,
     }
 
+
+# =============================================================================
+# Train, tune, evaluate
+# =============================================================================
 def factory_for(kind, build_fn):
     def make(params):
         m = build_fn(params)
@@ -283,12 +434,14 @@ for name, (kind, space_fn, build_fn) in MODELS.items():
     print(f"  best CV-AUC = {best.value:.4f}")
     best_params[name] = best.params
 
+    # OOF on 5-fold for threshold selection
     oof = cv_oof(pipe_factory, best.params, X_tr, y_tr, g_tr,
                  n_folds=N_FOLDS_OUTER)
     thr, f1_at = tune_threshold_f1(y_tr, oof)
     thresholds[name] = thr
     print(f"  OOF AUC={roc_auc_score(y_tr, oof):.4f}  thr*={thr:.3f}  F1@thr={f1_at:.4f}")
 
+    # Refit on full training set, evaluate held-out test
     pipe_final = pipe_factory(best.params)
     pipe_final.fit(X_tr, y_tr)
     p_te = pipe_final.predict_proba(X_te)[:, 1]
@@ -296,6 +449,7 @@ for name, (kind, space_fn, build_fn) in MODELS.items():
 
     metrics_te = full_metrics(y_te, p_te, thr)
 
+    # Per-grade-transition metrics
     per_trans = {}
     for tr_name in np.unique(t_te):
         mask = (t_te == tr_name)
@@ -319,6 +473,10 @@ for name, (kind, space_fn, build_fn) in MODELS.items():
 
 print(f"\n>>> All models complete in {(time.time()-t_start)/60:.1f} min")
 
+
+# =============================================================================
+# Persistence
+# =============================================================================
 rows = []
 for name, r in results.items():
     row = {"Model": name, "CV_AUC": r["cv_auc"], "OOF_AUC": r["oof_auc"]}
@@ -341,8 +499,13 @@ with open(f"{OUT}/best_hyperparameters.json", "w", encoding="utf-8") as f:
 with open(f"{OUT}/thresholds.json", "w", encoding="utf-8") as f:
     json.dump(thresholds, f, indent=2)
 
+
+# =============================================================================
+# Figures
+# =============================================================================
 print("\n>>> Generating figures")
 
+# Fig 1 — ROC
 plt.figure(figsize=(8, 7))
 for name, r in results.items():
     fpr, tpr, _ = roc_curve(y_te, test_probs[name])
@@ -354,6 +517,7 @@ plt.title("ROC — held-out test set")
 plt.legend(loc="lower right"); plt.grid(alpha=0.3)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig1_roc.png", dpi=300); plt.close()
 
+# Fig 2 — Precision-Recall
 plt.figure(figsize=(8, 7))
 for name, r in results.items():
     prec, rec, _ = precision_recall_curve(y_te, test_probs[name])
@@ -366,6 +530,7 @@ plt.title("Precision-Recall — held-out test set")
 plt.legend(loc="best"); plt.grid(alpha=0.3)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig2_pr.png", dpi=300); plt.close()
 
+# Fig 3 — Calibration
 plt.figure(figsize=(8, 7))
 for name in results:
     frac_pos, mean_pred = calibration_curve(y_te, test_probs[name],
@@ -377,6 +542,7 @@ plt.title("Calibration — held-out test set")
 plt.legend(loc="best"); plt.grid(alpha=0.3)
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig3_calibration.png", dpi=300); plt.close()
 
+# Fig 4 — Optuna trajectories
 fig, axes = plt.subplots(2, 3, figsize=(16, 9))
 for ax, (name, r) in zip(axes.flat, results.items()):
     vals = [t.value for t in r["study"].trials if t.value is not None]
@@ -389,6 +555,7 @@ for ax, (name, r) in zip(axes.flat, results.items()):
 plt.suptitle(f"Optuna optimisation history ({N_TRIALS} trials per model)")
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig4_optuna.png", dpi=300); plt.close()
 
+# Fig 5 — Per-transition AUC
 trans_df = pd.DataFrame(trans_rows)
 plt.figure(figsize=(10, 6))
 pivot = trans_df.pivot(index="Transition", columns="Model", values="AUC")
@@ -399,6 +566,7 @@ plt.legend(bbox_to_anchor=(1.02, 1), loc="upper left")
 plt.grid(alpha=0.3, axis="y")
 plt.tight_layout(); plt.savefig(f"{FIG_DIR}/fig5_transition_auc.png", dpi=300); plt.close()
 
+# Fig 6 / 7 — SHAP for the best model (by Test AUC)
 best_name = perf.iloc[0]["Model"]
 print(f"\n>>> SHAP analysis on best model = {best_name}")
 best_pipe = results[best_name]["pipe"]
@@ -446,6 +614,10 @@ try:
 except Exception as e:
     print(f"    SHAP failed: {e}")
 
+
+# =============================================================================
+# Save predicted probabilities for downstream analyses
+# =============================================================================
 proba_df = pd.DataFrame(test_probs)
 proba_df["y_true"]     = y_te
 proba_df["TRANSITION"] = t_te

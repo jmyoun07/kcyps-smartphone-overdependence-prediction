@@ -1,3 +1,41 @@
+"""Reviewer 1, comment 4 - full performance profile, calibration, decision curve.
+
+Almost everything here is computed from the frozen held-out predictions
+(01_data/test_predictions.csv), so it is exact and does not depend on refitting:
+
+  P1  extended metrics for all six classifiers at the frozen threshold, with
+      adolescent-level cluster-bootstrap CIs: AUROC, PR-AUC, sensitivity,
+      specificity, PPV, NPV, balanced accuracy, F1, accuracy, MCC, Brier, and
+      Brier skill score against the observed prevalence.
+
+  P2  calibration of the primary model on the untouched test set: calibration
+      intercept (calibration-in-the-large, an offset model) and calibration slope
+      (Cox), each with cluster-bootstrap CIs, plus a ten-bin reliability diagram
+      with CIs per bin. SMOTE+ENN is expected to inflate predicted probabilities,
+      and this quantifies by how much.
+
+  P3  recalibration. A recalibration map cannot be fitted on the test set without
+      destroying it, so Platt scaling and isotonic regression are fitted on
+      development out-of-fold predictions and applied to the test set. Those
+      out-of-fold predictions were never saved by the original pipeline, so they
+      are regenerated here; because refitting in this environment does not
+      reproduce the original probabilities exactly (a documented consequence of
+      library versions), the recalibration arm is run end to end on locally
+      refitted predictions so that the map and the predictions it is applied to
+      are internally consistent. The frozen predictions remain the basis for
+      everything reported as a primary result.
+
+  P4  decision-curve analysis for the primary model, before and after
+      recalibration, against treat-all and treat-none.
+
+  P5  performance across plausible thresholds, including thresholds chosen to
+      reach target sensitivities, with net benefit and number needed to screen,
+      so that the consequences of optimizing F1 can be compared with alternatives.
+
+Writes performance_extended.csv, calibration.csv, decision_curve.csv,
+threshold_analysis.csv and two figures into revision_R1/results and
+revision_R1/figures.
+"""
 import io
 import os
 import sys
@@ -92,19 +130,24 @@ print(f"held-out test set n = {len(y):,} transitions / {pd.Series(gid).nunique()
       f"adolescents; high risk {int(y.sum())} ({100 * PREV:.2f} %)")
 print("all primary results are computed from the frozen held-out predictions\n")
 
+
 def _groups(g):
     out = {}
     for i, k in enumerate(g):
         out.setdefault(k, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
 
+
 GROUPS = _groups(gid)
 KEYS = np.array(list(GROUPS.keys()))
+
 
 def boot_rows(rng):
     return np.concatenate([GROUPS[k] for k in rng.choice(KEYS, len(KEYS), replace=True)])
 
+
 def cluster_ci(fn, n_boot=N_BOOT, seed=SEED):
+    """Cluster bootstrap of a function taking row indices and returning a dict."""
     point = fn(np.arange(len(y)))
     rng = np.random.default_rng(seed)
     acc = {k: [] for k in point}
@@ -120,6 +163,7 @@ def cluster_ci(fn, n_boot=N_BOOT, seed=SEED):
                 float(np.percentile(acc[k], 2.5)) if acc[k] else np.nan,
                 float(np.percentile(acc[k], 97.5)) if acc[k] else np.nan)
             for k in point}
+
 
 def full_metrics(prob, thr):
     def fn(rows):
@@ -143,6 +187,10 @@ def full_metrics(prob, thr):
                     Brier_skill=1 - brier / (base * (1 - base)))
     return fn
 
+
+# --------------------------------------------------------------------------- #
+# P1  extended metrics
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("P1  EXTENDED METRICS AT THE FROZEN THRESHOLD (frozen predictions)")
 print("=" * 78)
@@ -161,9 +209,14 @@ for c in CLFS:
 pd.DataFrame(rows).to_csv(os.path.join(RES, "performance_extended.csv"),
                           index=False, encoding="utf-8")
 
+
+# --------------------------------------------------------------------------- #
+# P2  calibration of the primary model
+# --------------------------------------------------------------------------- #
 def logit(p):
     p = np.clip(p, EPS, 1 - EPS)
     return np.log(p / (1 - p))
+
 
 def cal_measures(prob):
     lp = logit(prob)
@@ -172,6 +225,7 @@ def cal_measures(prob):
         yt, x = y[rows], lp[rows]
         slope = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000)
         slope.fit(x.reshape(-1, 1), yt)
+        # calibration-in-the-large: intercept with the linear predictor as offset
         lo, hi = -10.0, 10.0
         for _ in range(200):
             mid = (lo + hi) / 2
@@ -185,6 +239,7 @@ def cal_measures(prob):
                     observed=float(yt.mean()))
     return fn
 
+
 print("\n" + "=" * 78)
 print("P2  CALIBRATION OF THE PRIMARY MODEL ON THE UNTOUCHED TEST SET")
 print("=" * 78)
@@ -197,6 +252,7 @@ print(f"  observed-to-expected ratio "
 cal_rows = [dict(analysis="P2_calibration", classifier=PRIMARY, quantity=k,
                  value=v[0], lo=v[1], hi=v[2]) for k, v in cal.items()]
 
+# ten-bin reliability diagram with cluster-bootstrap CIs
 prob = TP[PRIMARY].values
 edges = np.quantile(prob, np.linspace(0, 1, 11))
 edges[0], edges[-1] = -np.inf, np.inf
@@ -222,6 +278,10 @@ for b in range(10):
           f"{prob[m].mean():.3f}  observed {obs:.3f} ({lo:.3f}-{hi:.3f})")
 cal_rows += bins
 
+
+# --------------------------------------------------------------------------- #
+# P3  recalibration, fitted on development out-of-fold predictions
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("P3  RECALIBRATION FITTED ON DEVELOPMENT OUT-OF-FOLD PREDICTIONS")
 print("=" * 78)
@@ -233,6 +293,7 @@ ia = df["ID"].astype("int64").values
 gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
 dev, te = next(gss.split(Xa, ya, groups=ia))
 
+
 def pipe():
     return ImbPipeline([("imp", SimpleImputer(strategy="median")),
                         ("smote_enn", SMOTEENN(random_state=SEED)),
@@ -240,6 +301,7 @@ def pipe():
                                                   eval_metric="auc",
                                                   tree_method="hist", n_jobs=-1,
                                                   verbosity=0))])
+
 
 oof = np.zeros(len(dev))
 skf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
@@ -271,6 +333,7 @@ rc_iso = iso.predict(loc_test)
 Gl = _groups(g_te_local)
 Kl = np.array(list(Gl.keys()))
 
+
 def local_ci(fn, n_boot=500, seed=SEED):
     point = fn(np.arange(len(y_te_local)))
     rng = np.random.default_rng(seed)
@@ -285,6 +348,7 @@ def local_ci(fn, n_boot=500, seed=SEED):
                 acc[k].append(v[k])
     return {k: (point[k], float(np.percentile(acc[k], 2.5)),
                 float(np.percentile(acc[k], 97.5))) for k in point}
+
 
 def local_cal(prob):
     lp = logit(prob)
@@ -307,6 +371,7 @@ def local_cal(prob):
                     mean_predicted=float(prob[rows].mean()))
     return fn
 
+
 for label, pr in (("uncalibrated (locally refitted)", loc_test),
                   ("Platt scaling on development out-of-fold", rc_platt),
                   ("isotonic on development out-of-fold", rc_iso)):
@@ -321,9 +386,14 @@ for label, pr in (("uncalibrated (locally refitted)", loc_test),
 pd.DataFrame(cal_rows).to_csv(os.path.join(RES, "calibration.csv"),
                               index=False, encoding="utf-8")
 
+
+# --------------------------------------------------------------------------- #
+# P4  decision curve
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("P4  DECISION-CURVE ANALYSIS")
 print("=" * 78)
+
 
 def net_benefit(yt, prob, pt):
     pred = prob >= pt
@@ -331,6 +401,7 @@ def net_benefit(yt, prob, pt):
     tp = np.sum(pred & (yt == 1))
     fp = np.sum(pred & (yt == 0))
     return tp / n - (fp / n) * (pt / (1 - pt))
+
 
 pts = np.round(np.arange(0.01, 0.51, 0.01), 2)
 dca = []
@@ -359,11 +430,16 @@ if len(cross):
           f"probabilities {cross.threshold_probability.min():.2f} and "
           f"{cross.threshold_probability.max():.2f}")
 
+
+# --------------------------------------------------------------------------- #
+# P5  performance across plausible thresholds
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("P5  PERFORMANCE ACROSS PLAUSIBLE THRESHOLDS (primary model, frozen)")
 print("=" * 78)
 prob = TP[PRIMARY].values
 rows = []
+
 
 def at(thr, label):
     pred = (prob >= thr).astype(int)
@@ -380,6 +456,7 @@ def at(thr, label):
                 number_needed_to_screen=(tp + fp) / tp if tp else np.nan,
                 net_benefit_at_own_threshold=net_benefit(y, prob, max(thr, 0.01)))
 
+
 rows.append(at(THR[PRIMARY], "F1-optimal (frozen, submitted analysis)"))
 for target in (0.50, 0.70, 0.80, 0.90):
     order = np.sort(prob[y == 1])
@@ -393,6 +470,9 @@ print(T[["label", "threshold", "sensitivity", "specificity", "PPV",
          "flagged_pct", "number_needed_to_screen"]].to_string(index=False,
                                                               float_format="%.3f"))
 
+# --------------------------------------------------------------------------- #
+# Figures
+# --------------------------------------------------------------------------- #
 B = pd.DataFrame(bins)
 fig, ax = plt.subplots(1, 2, figsize=(11, 4.6))
 ax[0].plot([0, B.mean_predicted.max() * 1.05], [0, B.mean_predicted.max() * 1.05],

@@ -1,3 +1,46 @@
+"""Reviewer 1, comment 5 - incremental value beyond current SAPS status.
+
+Two parts.
+
+  I1  The full feature-importance hierarchy. The submitted Figures 4 and 5 excluded
+      the SAPS-derived and study-design features. The unfiltered aggregated ranking
+      already exists in the frozen outputs
+      (03_results/shap_top25_xgboost_aggregated.csv), so nothing is recomputed; this
+      script reports it in full, corrects one scale label, and quantifies the share
+      of total aggregated SHAP carried by SAPS-derived and design features.
+
+  I2  Nested feature sets, fitted inside the frozen primary split (seed 42) of the
+      primary analytic file with the same imputation and resampling pipeline:
+
+        M1  current SAPS status only         SP_SUM, PREV_HIGH_RISK
+        M2  all SAPS-derived history         the nine SP_* columns + PREV_HIGH_RISK
+        M3  M2 + demographics and design     + sex, birth year, birth month,
+                                               cohort, transition index
+        M4  full model                       all 455 features
+        M5  full model without any SAPS      455 minus the ten SAPS-derived columns
+
+      A nested comparison is only fair if no candidate is handicapped by its
+      hyperparameters. The frozen hyperparameters of the primary analysis cannot be
+      reused here: they were optimized for 455 features (gamma 1.38, colsample_bytree
+      0.51, max_depth 10 for XGBoost; C 0.001 for the elastic net) and on a two-feature
+      set they collapse to a near-constant model, which would understate the
+      parsimonious baselines and flatter the full model. Every feature set is therefore
+      fitted with one neutral, moderate configuration held identical across sets, for
+      both XGBoost and elastic-net logistic regression. The full model is additionally
+      reported with its own tuned hyperparameters as an as-published reference row, so
+      the effect of that choice is visible rather than hidden. For every set: 5-fold
+      out-of-fold predictions
+      on the development set fix an F1-optimal threshold, the pipeline is refitted on
+      the whole development set, and the held-out set is scored once. Reported are
+      AUROC and PR-AUC with adolescent-level cluster-bootstrap CIs, paired
+      differences against the full model, calibration slope and intercept, the Brier
+      score, threshold metrics, and net benefit. Net benefit uses probabilities
+      recalibrated by Platt scaling fitted on each model's own development
+      out-of-fold predictions, because raw values from this pipeline are not
+      probabilities (Section 3.6).
+
+Writes revision_R1/results/incremental_value.csv and shap_full_hierarchy.csv.
+"""
 import io
 import os
 import sys
@@ -67,12 +110,17 @@ import _paths
 
 BEST = json.load(open(os.path.join(BUNDLE, "03_results", "best_hyperparameters.json")))
 
+# --------------------------------------------------------------------------- #
+# I1  full hierarchy from the frozen unfiltered aggregated SHAP file
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("I1  FULL FEATURE-IMPORTANCE HIERARCHY (frozen, unfiltered)")
 print("=" * 78)
 AGG = pd.read_csv(os.path.join(BUNDLE, "03_results",
                                "shap_top25_xgboost_aggregated.csv"))
 AGG.columns = ["scale", "mean_abs_SHAP"]
+# SP_DAILY is the disturbance-of-adaptive-functions subscale (SAPS items 1-5), not a
+# measure of daily use time; the frozen label is corrected here.
 RELABEL = {"Daily smartphone use": "SAPS disturbance of adaptive functions",
            "SAPS mean score": "SAPS mean score (wave t)",
            "SAPS sum score": "SAPS sum score (wave t)",
@@ -99,6 +147,9 @@ print("\ntop 12 unfiltered:")
 for _, r in AGG.head(12).iterrows():
     print(f"  {r['rank']:>2}. {r.scale:<42} {r.mean_abs_SHAP:.3f}  [{r.group}]")
 
+# --------------------------------------------------------------------------- #
+# I2  nested feature sets
+# --------------------------------------------------------------------------- #
 df = _paths.load_transitions()
 ALL = [c for c in df.columns if c not in ("y", "ID", "TRANSITION")]
 SP = [c for c in ALL if c.startswith("SP_")]
@@ -130,10 +181,14 @@ print(f"development {len(dev):,} / held-out {len(te):,}; high risk "
 for k, lab, cols in SETS:
     print(f"  {k}: {lab} ({len(cols)} feature{'s' if len(cols) != 1 else ''})")
 
+
+# Neutral configurations, identical for every feature set. Chosen a priori as
+# conventional moderate defaults, not tuned on any of these data.
 NEUTRAL_XGB = dict(n_estimators=400, max_depth=4, learning_rate=0.05, subsample=0.9,
                    colsample_bytree=1.0, min_child_weight=5, gamma=0.0,
                    reg_alpha=0.0, reg_lambda=1.0)
 NEUTRAL_LR = dict(C=1.0, l1_ratio=0.5)
+
 
 def pipe(algo, cols, tuned=False):
     steps = [("imp", SimpleImputer(strategy="median"))]
@@ -149,9 +204,11 @@ def pipe(algo, cols, tuned=False):
     steps += [("smote_enn", SMOTEENN(random_state=SEED)), ("clf", clf)]
     return ImbPipeline(steps)
 
+
 def logit(p):
     p = np.clip(p, EPS, 1 - EPS)
     return np.log(p / (1 - p))
+
 
 def _groups(g):
     out = {}
@@ -159,8 +216,10 @@ def _groups(g):
         out.setdefault(k, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
 
+
 GT = _groups(ids[te])
 KT = np.array(list(GT.keys()))
+
 
 def net_benefit(yt, prob, pt):
     pred = prob >= pt
@@ -168,6 +227,7 @@ def net_benefit(yt, prob, pt):
     tp = np.sum(pred & (yt == 1))
     fp = np.sum(pred & (yt == 0))
     return tp / n - (fp / n) * (pt / (1 - pt))
+
 
 rows = []
 store = {}
@@ -193,6 +253,7 @@ for algo in ("XGBoost", "LogRegEN"):
         prob = pp.predict_proba(Xs[te])[:, 1]
         store[(algo, k)] = prob
 
+        # Platt recalibration fitted on this model's own development out-of-fold values
         platt = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000)
         platt.fit(logit(oof).reshape(-1, 1), y[dev])
         rc = platt.predict_proba(logit(prob).reshape(-1, 1))[:, 1]
@@ -249,6 +310,7 @@ for algo in ("XGBoost", "LogRegEN"):
               f"slope {r['calibration_slope']:.3f}  Brier {r['Brier']:.4f}  "
               f"NB@0.10 {r['net_benefit_at_010']:+.4f}  [{time.time() - t0:.0f}s]")
 
+# paired differences against the full model
 print("\n" + "=" * 78)
 print("PAIRED DIFFERENCES AGAINST THE FULL MODEL (M4), same held-out adolescents")
 print("=" * 78)

@@ -98,10 +98,11 @@ One script per comment, covering outcome-spectrum sensitivity, model and thresho
 selection, calibration and decision curves, precision-recall, incremental value
 over the SAPS score, data provenance, encoding, dimensionality reduction, sample
 size, learning curves, grouped importance, subgroup performance and participant
-flow. Figures are drawn by `make_figure1_v2.py` (Figure 1), `make_figure3_v2.py`
-(Figure 3), `make_figures45_v2.py` (Figures 4 and 5), `performance_calibration.py`
-(Figure 6), `make_figure7.py` (Figure 7), `pr_analysis.py` (Figure 8) and
-`make_figure_s1_lc.py` (Supplementary Figure S1).
+flow. Figures are drawn by `make_figure1_v2.py` (Figure 1), `make_figure2_v2.py`
+(Figure 2), `make_figure3_v2.py` (Figure 3), `make_figures45_v2.py` (Figures 4
+and 5), `performance_calibration.py` (Figure 6), `make_figure7.py` (Figure 7),
+`pr_analysis.py` (Figure 8) and `make_figure_s1_lc.py` (Supplementary Figure
+S1).
 
 Three scripts write intermediates that others read, so run them first:
 

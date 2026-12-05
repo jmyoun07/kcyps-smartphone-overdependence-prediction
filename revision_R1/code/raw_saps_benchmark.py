@@ -1,3 +1,26 @@
+"""Reviewer 1, comment 5 - the single most important comparator: the SAPS score itself.
+
+The nested feature sets in incremental_value.py all pass through the study pipeline
+(median imputation, SMOTE+ENN, a classifier). That pipeline is not neutral on a
+two-feature set: it degrades a monotone single predictor, so a modeled
+"current SAPS only" arm understates what current SAPS status achieves and would
+flatter the full model.
+
+The fair benchmark needs no model at all. The adolescent's SAPS 15-item sum at wave t
+is already a risk score, so it can be used directly as the ranking and compared with
+the frozen held-out predictions of the full model. Nothing is refitted here, so the
+comparison is exact:
+
+    M0   SAPS 15-item sum at wave t, used directly as the score
+    M0b  prior-wave high-risk classification, used directly
+    FULL frozen held-out predictions of the primary 455-feature model
+
+Reported for each: AUROC and PR-AUC with adolescent-level cluster-bootstrap CIs, and
+for M0 the calibration and net benefit after Platt scaling fitted on the development
+set only. Paired differences against the full model use the same resamples.
+
+Writes revision_R1/results/raw_saps_benchmark.csv.
+"""
 import io
 import os
 import sys
@@ -30,6 +53,7 @@ dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20,
                                                          groups=ids_all))
 
 TP = pd.read_csv(_paths.TEST_PREDICTIONS)
+# the frozen predictions are in the same order as the held-out rows of the frozen split
 assert len(TP) == len(te), (len(TP), len(te))
 assert (TP["ID"].astype("int64").values == ids_all[te]).all(), "row order mismatch"
 y = TP["y_true"].astype(int).values
@@ -47,6 +71,7 @@ print("=" * 78)
 print(f"held-out n = {len(y):,}; high risk {int(y.sum())} ({100 * PREV:.2f} %)")
 print(f"missing SAPS sum at wave t in the held-out set: {int(np.isnan(saps_te).sum())}")
 
+# Platt scaling of the raw score, fitted on the development set only
 med = np.nanmedian(saps_dev)
 xd = np.where(np.isnan(saps_dev), med, saps_dev).reshape(-1, 1)
 xt = np.where(np.isnan(saps_te), med, saps_te).reshape(-1, 1)
@@ -55,14 +80,17 @@ platt.fit(xd, y_all[dev])
 saps_prob = platt.predict_proba(xt)[:, 1]
 score = np.where(np.isnan(saps_te), med, saps_te)
 
+
 def _groups(g):
     out = {}
     for i, k in enumerate(g):
         out.setdefault(k, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
 
+
 G = _groups(gid)
 K = np.array(list(G.keys()))
+
 
 def boot(fn, n=2000, seed=SEED):
     rng = np.random.default_rng(seed)
@@ -74,11 +102,13 @@ def boot(fn, n=2000, seed=SEED):
         out.append(fn(r))
     return float(np.percentile(out, 2.5)), float(np.percentile(out, 97.5))
 
+
 def net_benefit(yt, prob, pt):
     pred = prob >= pt
     tp = np.sum(pred & (yt == 1))
     fp = np.sum(pred & (yt == 0))
     return tp / len(yt) - (fp / len(yt)) * (pt / (1 - pt))
+
 
 rows = []
 COMPARATORS = [
@@ -111,6 +141,7 @@ for k, lab, sc in COMPARATORS[1:]:
     print(f"  vs {k:<4} AUROC {da:+.3f} ({da_lo:+.3f} to {da_hi:+.3f})   "
           f"PR-AUC {dp:+.3f} ({dp_lo:+.3f} to {dp_hi:+.3f})")
 
+# calibration and utility of the Platt-scaled SAPS score
 print("\nPlatt-scaled SAPS sum (map fitted on the development set only):")
 lp = np.log(np.clip(saps_prob, EPS, 1 - EPS) / (1 - np.clip(saps_prob, EPS, 1 - EPS)))
 sl = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000)
@@ -142,6 +173,7 @@ for pt in (0.05, 0.10, 0.20, 0.30):
                      label=f"threshold probability {pt:.2f}",
                      net_benefit=nb, net_benefit_treat_all=nb_all))
 
+# threshold metrics at a matched flagged fraction, so the two are compared at equal cost
 thr_full = 0.30
 flagged = (full >= thr_full).mean()
 cut = float(np.quantile(score, 1 - flagged))

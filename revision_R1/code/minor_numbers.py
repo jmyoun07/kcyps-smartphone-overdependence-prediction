@@ -1,3 +1,20 @@
+"""Reviewer 1, minor comments - the few new quantities they require.
+
+  M4  Table 1 with missing categories: counts of every Table 1 characteristic in each
+      partition, with the missing count, so that percentages can use all transitions
+      as the denominator.
+  M8  Paired held-out AUROC difference between the primary model and the elastic-net
+      logistic regression (frozen predictions, 2,000 adolescent-level cluster-bootstrap
+      resamples), and the same difference on the repeated grouped cross-validation.
+  M9  Direction of the caregiver smartphone-dependence association: the 15 dependence
+      items of the caregiver questionnaire (P_PMDA1C01-15, items 5, 10 and 15
+      reverse-scored as in the adolescent SAPS) summed, compared between high-risk
+      and general-use transitions, with its AUROC and its correlation with the
+      adolescent's SAPS sum at wave t.
+  M6  Software versions of the environment in which the revision analyses ran.
+
+Writes revision_R1/results/minor_numbers.csv.
+"""
 import io
 import os
 import sys
@@ -28,9 +45,12 @@ dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=42)
                .split(df[feat].values, y, groups=ids))
 rows = []
 
+
 def add(**k):
     rows.append(k)
 
+
+# ---- M4 ----
 inc = df["P_PINCOME"].replace({9999: np.nan})
 bands = pd.cut(inc, bins=[0, 3, 6, 9, 12], labels=["< 200", "200 to < 500",
                                                    "500 to < 800", ">= 800"])
@@ -57,14 +77,17 @@ for part, idx in (("development", dev), ("test", te)):
     print(f"  {part}: n {n}; sex missing {int(sex.isna().sum())}; income missing "
           f"{int(b.isna().sum())}; SAPS sum at t missing {int(df['SP_SUM'].iloc[idx].isna().sum())}")
 
+# ---- M8 ----
 TP = pd.read_csv(_paths.TEST_PREDICTIONS)
 TP.columns = [c.lstrip("﻿") for c in TP.columns]
 yt = y[te]
+
 
 def fauc(a, s):
     pos = a == 1
     r = rankdata(s)
     return (r[pos].sum() - pos.sum() * (pos.sum() + 1) / 2) / (pos.sum() * (~pos).sum())
+
 
 grp = {}
 for i, g in enumerate(ids[te]):
@@ -83,6 +106,7 @@ add(analysis="M8_xgb_minus_lr_heldout", value=pt, lo=np.percentile(d, 2.5),
 print(f"  held-out AUROC, XGBoost minus elastic net: {pt:+.3f} "
       f"({np.percentile(d, 2.5):+.3f} to {np.percentile(d, 97.5):+.3f})")
 
+# ---- M9 ----
 items = [f"P_PMDA1C{i:02d}" for i in range(1, 16)]
 sc = df[items].copy()
 for i in (5, 10, 15):
@@ -99,6 +123,7 @@ print(f"  caregiver dependence sum: high risk {hi_.mean():.1f} (SD {hi_.std():.1
       f"general {gen.mean():.1f} (SD {gen.std():.1f}); AUROC {a:.3f}; rho with "
       f"adolescent SAPS {rho.statistic:+.3f}")
 
+# ---- M6 ----
 for pkg in ("numpy", "pandas", "scikit-learn", "imbalanced-learn", "xgboost", "lightgbm",
             "catboost", "optuna", "shap", "scipy", "matplotlib"):
     try:

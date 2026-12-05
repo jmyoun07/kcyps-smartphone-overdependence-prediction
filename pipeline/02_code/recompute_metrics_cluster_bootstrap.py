@@ -1,3 +1,13 @@
+"""Cluster bootstrap CI recomputation at the adolescent level.
+
+Uses saved test_predictions.csv (no model re-training).
+Reports per-classifier overall + per-grade-transition:
+    AUROC, F1, sensitivity, specificity, accuracy, PPV, NPV, PR-AUC, Brier
+with 95% percentile CI from N=2000 cluster-bootstrap resamples
+(sampling adolescent IDs with replacement).
+"""
+
+# --- pipeline bundle: paths resolved relative to this folder ---
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths
@@ -24,6 +34,7 @@ N_BOOT = 2000
 RNG = np.random.default_rng(42)
 
 def compute_metrics(y_true, prob, threshold):
+    """Compute one row of metrics. Returns dict or None if degenerate."""
     if len(np.unique(y_true)) < 2:
         return None
     y_pred = (prob >= threshold).astype(int)
@@ -45,11 +56,14 @@ def compute_metrics(y_true, prob, threshold):
     }
 
 def cluster_bootstrap_ci(df_subset, clf, threshold, n_boot=N_BOOT, rng=RNG):
+    """Resample adolescent IDs with replacement, recompute metrics per resample,
+    return point + 95% percentile CI."""
     point = compute_metrics(df_subset['y_true'].values,
                             df_subset[clf].values, threshold)
     if point is None:
         return None
-    grouped = df_subset.groupby('ID').indices
+    # Build ID groups
+    grouped = df_subset.groupby('ID').indices  # dict: id -> array of row indices
     ids = np.array(list(grouped.keys()))
     n_ids = len(ids)
     boot_metrics = {k: [] for k in point}
@@ -72,6 +86,7 @@ def cluster_bootstrap_ci(df_subset, clf, threshold, n_boot=N_BOOT, rng=RNG):
             ci[k] = (point[k], lo, hi)
     return ci
 
+# Overall + per-transition
 results = {}
 print('Computing cluster bootstrap CI for 6 classifiers x 4 strata...')
 for clf in CLASSIFIERS:
@@ -84,10 +99,12 @@ for clf in CLASSIFIERS:
         per_trans[t] = cluster_bootstrap_ci(sub, clf, thr)
     results[clf] = {'overall': overall, 'transitions': per_trans}
 
+# Save full results
 import pickle
 with open(os.path.join(_paths.RERUN_DIR, 'cluster_bootstrap_results.pkl'), 'wb') as f:
     pickle.dump(results, f)
 
+# Print summary
 print('\n=== Overall (all transitions) ===')
 print(f'{"Classifier":<14} {"Metric":<12} {"Point":>7} {"95% CI":>20}')
 print('-' * 60)

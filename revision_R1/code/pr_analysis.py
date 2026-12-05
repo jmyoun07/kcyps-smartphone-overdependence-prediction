@@ -1,3 +1,19 @@
+"""Reviewer 2, comment 1 - precision-recall analysis and what the operating point means.
+
+  P1  Precision-recall curves and average precision (PR-AUC) on the held-out set for
+      the six classifiers (frozen predictions), for the SAPS sum at wave t used as a
+      ranking with no model, and for the primary configuration refitted without
+      SMOTE+ENN, each with a 95% adolescent-level cluster-bootstrap CI and, for the
+      last two, the paired difference from the frozen primary model.
+  P2  Precision at fixed recall (0.25, 0.50, 0.75) for the primary model and the SAPS
+      sum, with bootstrap CIs; the lift over the prevalence.
+  P3  PR-AUC when the potential-risk group is retained (full-spectrum model and test
+      set, prevalence 3.66 %), the setting closest to an unselected school population.
+  P4  The operating points of Supplementary Table S4 translated into counts per 1,000
+      adolescents screened at the held-out prevalence.
+
+Writes revision_R1/results/pr_analysis.csv and figures/Figure8_PrecisionRecall.png.
+"""
 import io
 import json
 import os
@@ -14,7 +30,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import xgboost as xgb
-from imblearn.combine import SMOTEENN
+from imblearn.combine import SMOTEENN  # noqa: F401  (pipeline parity)
 from sklearn.impute import SimpleImputer
 from sklearn.metrics import average_precision_score, precision_recall_curve
 from sklearn.model_selection import GroupShuffleSplit
@@ -46,6 +62,7 @@ assert (TP["ID"].astype("int64").values == ids[te]).all()
 saps = df["SP_SUM"].astype(float).values
 saps = np.where(np.isnan(saps), np.nanmedian(saps[dev]), saps)
 
+# primary configuration without SMOTE+ENN (as in Section 3.8)
 nos = SkPipeline([("imp", SimpleImputer(strategy="median")),
                   ("clf", xgb.XGBClassifier(**BEST["XGBoost"], random_state=SEED,
                                             eval_metric="auc", tree_method="hist",
@@ -63,10 +80,12 @@ for i, g in enumerate(ids[te]):
 grp = {k: np.asarray(v) for k, v in grp.items()}
 keys = np.array(list(grp.keys()))
 
+
 def prec_at_recall(yy, s, r):
     p, rc, _ = precision_recall_curve(yy, s)
     ok = rc >= r
     return float(p[ok].max()) if ok.any() else np.nan
+
 
 rows = []
 rng = np.random.default_rng(SEED)
@@ -110,6 +129,7 @@ for k in PR:
         print(f"  {k:<22} precision at recall {rr:.2f}: {pt:.3f} "
               f"({np.nanpercentile(v, 2.5):.3f}-{np.nanpercentile(v, 97.5):.3f})")
 
+# ---- P3 full spectrum ----
 FS = pd.read_pickle(os.path.join(RES, "transitions_fullspectrum.pkl"))
 FEATS = [c for c in FS.columns if c not in ("y_bin3", "y_ord", "sp_t1", "ID", "TRANSITION")]
 fid = FS["ID"].astype("int64").values
@@ -139,6 +159,7 @@ print(f"  full spectrum (prevalence {fyt.mean():.4f}): PR-AUC {a_fs:.3f} "
       f"({np.percentile(bb, 2.5):.3f}-{np.percentile(bb, 97.5):.3f}), lift "
       f"{a_fs / fyt.mean():.1f}")
 
+# ---- P4 per 1,000 adolescents screened ----
 PERF = NB.load_performance()
 T = PERF["thr_table"]
 for lab in ("F1-optimal (frozen, submitted analysis)", "sensitivity of at least 0.50",
@@ -156,6 +177,7 @@ for lab in ("F1-optimal (frozen, submitted analysis)", "sensitivity of at least 
 pd.DataFrame(rows).to_csv(os.path.join(RES, "pr_analysis.csv"), index=False,
                           encoding="utf-8")
 
+# ---- Figure 8 ----
 COL = {"XGBoost": "#D62728", "LightGBM": "#1F77B4", "CatBoost": "#2CA02C",
        "RandomForest": "#FF7F0E", "ExtraTrees": "#9467BD", "LogRegEN": "#7F7F7F"}
 plt.rcParams.update({"font.family": "DejaVu Sans"})

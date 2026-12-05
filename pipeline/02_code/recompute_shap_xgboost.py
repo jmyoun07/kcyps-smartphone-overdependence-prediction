@@ -1,3 +1,10 @@
+"""Recompute SHAP top-25 features for the XGBoost model (the new chosen
+best classifier).  Mirrors the analysis logic in ml_pipeline_final.py
+and writes both shap_top25.csv (overwriting the previous Extra-Trees
+output) and SHAP figures.
+"""
+
+# --- pipeline bundle: paths resolved relative to this folder ---
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths
@@ -23,6 +30,11 @@ import matplotlib.pyplot as plt
 
 warnings.filterwarnings("ignore")
 
+# ---------------------------------------------------------------------------
+# Pickle compatibility shim — transitions.pkl was written with an older
+# pandas version whose StringDtype/StringArray contracts have since changed.
+# These two patches keep `pd.read_pickle` working under pandas 2.x.
+# ---------------------------------------------------------------------------
 from pandas.core.arrays.string_ import StringDtype, StringArray
 
 _orig_strdtype_init = StringDtype.__init__
@@ -41,6 +53,9 @@ def _patched_setstate(self, state):
     self.__init__(arr, copy=False)
 StringArray.__setstate__ = _patched_setstate
 
+# ---------------------------------------------------------------------------
+# Paths and constants
+# ---------------------------------------------------------------------------
 ROOT_FINAL = _paths.RERUN_DIR
 ROOT_OUT = _paths.RERUN_DIR
 FIG_DIR = _paths.RERUN_FIGS
@@ -49,10 +64,14 @@ SEED = 42
 TEST_SIZE = 0.20
 SHAP_SUBSET = 1000
 
+# ---------------------------------------------------------------------------
+# Load data and split
+# ---------------------------------------------------------------------------
 print("[1] Loading transitions.pkl ...")
 df = _paths.load_transitions()
 print(f"    n_rows = {len(df)}, n_cols = {len(df.columns)}")
 
+# Identify feature columns (everything except known metadata)
 META_COLS = {"ID", "WAVE", "TRANSITION", "y"}
 feat_cols = [c for c in df.columns if c not in META_COLS]
 print(f"    n_features = {len(feat_cols)}")
@@ -68,6 +87,9 @@ X_tr, X_te = X.iloc[tr_idx], X.iloc[te_idx]
 y_tr, y_te = y[tr_idx], y[te_idx]
 print(f"    development = {len(X_tr)} rows, test = {len(X_te)} rows")
 
+# ---------------------------------------------------------------------------
+# Load XGBoost hyperparameters and rebuild the pipeline
+# ---------------------------------------------------------------------------
 print("[3] Loading XGBoost hyperparameters ...")
 with open(_paths.BEST_PARAMS_JSON) as f:
     best = json.load(f)["XGBoost"]
@@ -93,17 +115,24 @@ print("[4] Refitting XGBoost pipeline on the development set ...")
 pipe.fit(X_tr, y_tr)
 print("    done")
 
+# ---------------------------------------------------------------------------
+# Sanity-check held-out test AUROC against model_performance.csv
+# ---------------------------------------------------------------------------
 from sklearn.metrics import roc_auc_score
 prob_te = pipe.predict_proba(X_te)[:, 1]
 auc_check = roc_auc_score(y_te, prob_te)
 print(f"[5] Held-out test AUROC = {auc_check:.6f}")
 print(f"    (model_performance.csv reports 0.819103 for XGBoost)")
 
+# ---------------------------------------------------------------------------
+# SHAP TreeExplainer on a 1000-record subset of the held-out test set
+# ---------------------------------------------------------------------------
 print(f"[6] Computing SHAP on {SHAP_SUBSET}-record test subset ...")
 rng = np.random.default_rng(SEED)
 sub_idx = rng.choice(len(X_te), size=min(SHAP_SUBSET, len(X_te)), replace=False)
 X_sub = X_te.iloc[sub_idx]
 
+# Apply the imputer manually so SHAP receives a complete-case matrix
 X_sub_imp = pd.DataFrame(
     pipe.named_steps["imp"].transform(X_sub),
     columns=feat_cols,
@@ -121,7 +150,15 @@ elif shap_vals.ndim == 3:
 mean_abs = np.mean(np.abs(shap_vals), axis=0)
 imp = pd.Series(mean_abs, index=feat_cols).sort_values(ascending=False)
 
+# ---------------------------------------------------------------------------
+# Map raw KCYPS column codes to content-based variable labels for the
+# SHAP figures.  Codes are NOT shown to the reader; when multiple items
+# from the same domain enter the figure, they are disambiguated by
+# sequential numbering ("Domain — item 1", "item 2", ...) ordered by
+# SHAP rank within that domain.
+# ---------------------------------------------------------------------------
 FEATURE_LABELS = {
+    # ---- Engineered SAPS-derived features (prior wave) ----
     "SP_MEAN":          "SAPS mean score",
     "SP_SUM":           "SAPS sum score",
     "SP_TOLERANCE":     "SAPS tolerance",
@@ -132,21 +169,29 @@ FEATURE_LABELS = {
     "SP_SUM_DELTA":     "SAPS change from baseline",
     "SP_SUM_SLOPE":     "SAPS slope",
 
+    # ---- Engineered temporal indicators ----
     "PREV_HIGH_RISK":   "Prior high-risk",
     "WAVE_IDX":         "Wave",
     "COHORT_SRC_e4":    "Cohort",
 
+    # ---- Adolescent demographics ----
     "YGENDER":          "Sex",
     "YBRT1A":           "Birth year",
     "YBRT1B":           "Birth month",
     "YTWIN":            "Twin",
 
+    # ---- Father / Mother demographics (specific items) ----
     "P_PFBRTA1":        "Father age",
 
+    # ---- Household ----
     "P_PHOMPOP":        "Household size",
     "P_PINCOME":        "Household income",
 }
 
+
+# Domain (broad-category) short label used when a code is not in
+# FEATURE_LABELS.  Aim: short, clinically/intuitively recognizable terms
+# (Age, Sex, PHQ-9 style).
 def _domain_of(code):
     if code.startswith("YPSY1"):    return "Self-esteem"
     if code.startswith("YPSY2"):    return "Depression"
@@ -177,14 +222,28 @@ def _domain_of(code):
     if code.startswith("P_PINC"):   return "Household income"
     return None
 
+
+# ---------------------------------------------------------------------------
+# Domain-aggregation strategy (Option A — selective):
+#   * Codes in FEATURE_LABELS keep their UNIQUE content label
+#     (SAPS sub-factors, engineered indicators, simple demographics).
+#     → no aggregation; each one is its own row in the figure.
+#   * Codes mapped via _domain_of() are AGGREGATED to a single row per
+#     domain (e.g., all parent media-engagement items collapse into one
+#     "Parental mediation" row, with SHAP values summed per sample).
+# ---------------------------------------------------------------------------
 from collections import defaultdict
 from sklearn.preprocessing import StandardScaler
 
+
 def _group_for_aggregation(code):
+    """Return the figure-row label this feature contributes to."""
     if code in FEATURE_LABELS:
         return FEATURE_LABELS[code]
     return _domain_of(code)
 
+
+# Map every feature to its aggregation group, dropping any unknowns
 group_for_code = {}
 group_codes = defaultdict(list)
 for code in feat_cols:
@@ -194,6 +253,7 @@ for code in feat_cols:
     group_for_code[code] = g
     group_codes[g].append(code)
 
+# Aggregate mean |SHAP| per group (sum across constituent features)
 agg_mean_abs = defaultdict(float)
 for code, val in zip(feat_cols, mean_abs):
     g = group_for_code.get(code)
@@ -201,6 +261,9 @@ for code, val in zip(feat_cols, mean_abs):
         agg_mean_abs[g] += float(val)
 agg_imp = pd.Series(agg_mean_abs).sort_values(ascending=False)
 
+# Build per-sample aggregated SHAP and feature-value matrices
+# (sum of SHAP across constituent features; standardized mean of feature
+# values for the beeswarm color channel)
 n_samples = X_sub_imp.shape[0]
 agg_shap_cols = {}
 agg_feat_cols_data = {}
@@ -210,12 +273,26 @@ for group, codes in group_codes.items():
         agg_shap_cols[group] = shap_vals[:, col_idx[0]]
         agg_feat_cols_data[group] = X_sub_imp.iloc[:, col_idx[0]].to_numpy()
     else:
+        # Sum SHAP across the constituent items (standard for grouped SHAP)
         agg_shap_cols[group] = shap_vals[:, col_idx].sum(axis=1)
+        # Standardize each constituent feature, then average — gives a
+        # sign-and-magnitude that is comparable across items with
+        # different raw scales.
         block = X_sub_imp.iloc[:, col_idx].to_numpy()
         block_std = StandardScaler().fit_transform(block)
         agg_feat_cols_data[group] = block_std.mean(axis=1)
 
+
+# ---------------------------------------------------------------------------
+# Filter out features that are NOT independently interpretable for the
+# manuscript figures.  These features still contribute to the trained
+# model — they are simply omitted from the SHAP visualisation because
+# their predictive influence is mechanistic (prior-wave SAPS scores
+# trivially predict next-wave SAPS classification through autocorrelation;
+# wave/cohort indicators encode study design, not clinical content).
+# ---------------------------------------------------------------------------
 EXCLUDE_GROUPS = {
+    # SAPS-derived autocorrelation features
     "SAPS mean score",
     "SAPS sum score",
     "SAPS tolerance",
@@ -224,8 +301,9 @@ EXCLUDE_GROUPS = {
     "Baseline SAPS",
     "SAPS change from baseline",
     "SAPS slope",
-    "Daily smartphone use",
-    "Prior high-risk",
+    "Daily smartphone use",      # SP_DAILY is a SAPS-frequency item
+    "Prior high-risk",           # binary SAPS classification at t-1
+    # Engineered study-design indicators
     "Wave",
     "Cohort",
 }
@@ -234,6 +312,9 @@ agg_imp_filtered = agg_imp[~agg_imp.index.isin(EXCLUDE_GROUPS)].sort_values(
     ascending=False
 )
 
+# ---------------------------------------------------------------------------
+# Write outputs (overwrite Extra-Trees-era files)
+# ---------------------------------------------------------------------------
 out_csv_root = os.path.join(ROOT_FINAL, "shap_top25.csv")
 imp.head(25).to_csv(out_csv_root, encoding="utf-8-sig")
 print(f"[7] {out_csv_root}")
@@ -242,6 +323,7 @@ out_csv_local = os.path.join(ROOT_OUT, "shap_top25_xgboost.csv")
 imp.head(25).to_csv(out_csv_local, encoding="utf-8-sig")
 print(f"    {out_csv_local}")
 
+# Save the domain-aggregated table (one row per figure label)
 out_csv_agg = os.path.join(ROOT_OUT, "shap_top25_xgboost_aggregated.csv")
 agg_imp.to_csv(out_csv_agg, encoding="utf-8-sig", header=["mean_abs_SHAP"])
 print(f"    {out_csv_agg}")
@@ -250,7 +332,10 @@ out_csv_filt = os.path.join(ROOT_OUT, "shap_top25_xgboost_aggregated_filtered.cs
 agg_imp_filtered.to_csv(out_csv_filt, encoding="utf-8-sig", header=["mean_abs_SHAP"])
 print(f"    {out_csv_filt}")
 
-TOP_N = 15
+# ---------------------------------------------------------------------------
+# Figure 4 — SHAP bar (domain-aggregated, interpretable scales only)
+# ---------------------------------------------------------------------------
+TOP_N = 15  # interpretable scales only — SAPS/engineered noise removed
 top_groups = agg_imp_filtered.head(TOP_N).index.tolist()
 top_values = agg_imp_filtered.head(TOP_N).values
 
@@ -266,6 +351,9 @@ plt.savefig(os.path.join(FIG_DIR, "Figure4_SHAP_bar.png"), dpi=300,
             bbox_inches="tight", facecolor="white")
 plt.close()
 
+# ---------------------------------------------------------------------------
+# Figure 5 — SHAP beeswarm (domain-aggregated)
+# ---------------------------------------------------------------------------
 agg_shap_matrix = np.column_stack([agg_shap_cols[g] for g in top_groups])
 agg_feat_matrix = np.column_stack([agg_feat_cols_data[g] for g in top_groups])
 

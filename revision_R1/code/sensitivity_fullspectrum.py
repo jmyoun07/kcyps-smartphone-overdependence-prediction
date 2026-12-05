@@ -1,3 +1,24 @@
+"""Reviewer 1, comment 1 - spectrum-restriction sensitivity analyses.
+
+Everything is run inside ONE adolescent-level 80/20 split of the full-spectrum
+file (13,630 transitions, 4,882 adolescents, GroupShuffleSplit seed 42), so the
+analyses below are directly comparable and the spectrum effect is isolated from
+split-to-split noise.
+
+  S1  full-spectrum binary   : potential risk recoded as non-high-risk (y=0)
+                               six classifiers, frozen hyperparameters
+  S2  the same S1 models scored on the extreme-group subset of the same test
+      set (potential-risk rows removed) -> quantifies how much of the submitted
+      AUROC is attributable to spectrum narrowing, model held constant
+  S3  restricted-training replication (submitted design) inside this split,
+      scored on both the extreme-group and the full-spectrum test set
+  S4  three-category (general / potential / high) XGBoost, one-vs-rest AUROC
+  S5  continuous outcome-wave SAPS sum, XGBoost regression
+
+Hyperparameters are the frozen Optuna optima of the submitted analysis
+(03_results/best_hyperparameters.json); no new search is run, so any change in
+performance is attributable to the outcome definition and not to re-tuning.
+"""
 import io
 import os
 import sys
@@ -6,6 +27,7 @@ import time
 import types
 import warnings
 
+# imbalanced-learn pulls numba transitively; stub it out as in the original run.
 if "numba" not in sys.modules:
     numba = types.ModuleType("numba")
     numba.__path__ = []
@@ -71,6 +93,9 @@ FS_PKL = os.path.join(RES, "transitions_fullspectrum.pkl")
 BEST = json.load(open(os.path.join(BUNDLE, "03_results", "best_hyperparameters.json")))
 CSV_OUT = os.path.join(RES, "sensitivity_results.csv")
 
+# --------------------------------------------------------------------------- #
+# Data and the single shared split
+# --------------------------------------------------------------------------- #
 F = pd.read_pickle(FS_PKL)
 FEATS = [c for c in F.columns if c not in ("y_bin3", "y_ord", "sp_t1", "ID", "TRANSITION")]
 assert len(FEATS) == 455, len(FEATS)
@@ -99,6 +124,10 @@ for nm, ix in (("development", dev), ("held-out test", te)):
           f"high risk {int(y_bin[ix].sum()):,} ({100 * y_bin[ix].mean():.2f}%); "
           f"extreme-group subset n = {len(sub):,} (high risk {100 * sub.mean():.2f}%)")
 
+
+# --------------------------------------------------------------------------- #
+# Pipelines with the frozen hyperparameters
+# --------------------------------------------------------------------------- #
 def mk(name):
     p = BEST[name]
     if name == "XGBoost":
@@ -124,14 +153,18 @@ def mk(name):
     steps += [("smote_enn", SMOTEENN(random_state=SEED)), ("clf", m)]
     return ImbPipeline(steps)
 
+
 CLFS = ["XGBoost", "LightGBM", "CatBoost", "RandomForest", "ExtraTrees", "LogRegEN"]
+
 
 def tune_thr(yt, yp):
     grid = np.linspace(0.01, 0.99, 99)
     f1s = [f1_score(yt, (yp >= t).astype(int), zero_division=0) for t in grid]
     return float(grid[int(np.argmax(f1s))])
 
+
 def fit_predict(name, train_idx):
+    """5-fold OOF on train_idx for the F1 threshold, refit, score every test row."""
     skf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
     oof = np.zeros(len(train_idx))
     for tr, va in skf.split(X[train_idx], y_bin[train_idx], groups=ids[train_idx]):
@@ -142,6 +175,7 @@ def fit_predict(name, train_idx):
     pipe = mk(name)
     pipe.fit(X[train_idx], y_bin[train_idx])
     return thr, pipe.predict_proba(X[te])[:, 1]
+
 
 def metrics(yt, yp, thr):
     pred = (yp >= thr).astype(int)
@@ -156,11 +190,13 @@ def metrics(yt, yp, thr):
                 NPV=tn / (tn + fn) if tn + fn else np.nan,
                 Brier=brier_score_loss(yt, yp))
 
+
 def _groups(gid):
     out = {}
     for i, g in enumerate(gid):
         out.setdefault(g, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
+
 
 def cluster_ci(yt, yp, gid, thr, n_boot=2000, seed=SEED):
     point = metrics(yt, yp, thr)
@@ -177,7 +213,9 @@ def cluster_ci(yt, yp, gid, thr, n_boot=2000, seed=SEED):
     return {k: (point[k], float(np.percentile(boot[k], 2.5)),
                 float(np.percentile(boot[k], 97.5))) for k in point}
 
+
 def delta_ci(yt_a, yp_a, yt_b, yp_b, gid_a, gid_b, n_boot=2000, seed=SEED):
+    """Paired cluster bootstrap of AUROC(extreme only) - AUROC(full spectrum)."""
     rng = np.random.default_rng(seed)
     ga, gb = _groups(gid_a), _groups(gid_b)
     keys = np.array(sorted(ga.keys()))
@@ -195,7 +233,9 @@ def delta_ci(yt_a, yp_a, yt_b, yp_b, gid_a, gid_b, n_boot=2000, seed=SEED):
     d = np.asarray(d)
     return float(np.mean(d)), float(np.percentile(d, 2.5)), float(np.percentile(d, 97.5))
 
+
 rows, store = [], {}
+
 
 def record(analysis, name, scope, thr, m):
     rows.append(dict(analysis=analysis, classifier=name, scope=scope, threshold=thr,
@@ -204,6 +244,10 @@ def record(analysis, name, scope, thr, m):
                      **{f"{k}_hi": v[2] for k, v in m.items()}))
     pd.DataFrame(rows).to_csv(CSV_OUT, index=False, encoding="utf-8")
 
+
+# --------------------------------------------------------------------------- #
+# S1 / S2  full-spectrum training; scored on the full and the extreme test set
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("S1/S2  TRAINED ON THE FULL SPECTRUM (potential risk recoded as y = 0)")
 print("=" * 78)
@@ -225,6 +269,9 @@ for name in CLFS:
           f"extreme {ex['AUROC'][0]:.3f} ({ex['AUROC'][1]:.3f}-{ex['AUROC'][2]:.3f})  |  "
           f"gain {dlt[0]:+.3f} ({dlt[1]:+.3f} to {dlt[2]:+.3f})  [{time.time() - t0:.0f}s]")
 
+# --------------------------------------------------------------------------- #
+# S3  restricted training (submitted design) inside the same split
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("S3  TRAINED ON THE EXTREME GROUPS ONLY (submitted design, same split)")
 print("=" * 78)
@@ -246,6 +293,9 @@ for name in CLFS:
           f"full {fs['AUROC'][0]:.3f} ({fs['AUROC'][1]:.3f}-{fs['AUROC'][2]:.3f})  |  "
           f"gain {dlt[0]:+.3f} ({dlt[1]:+.3f} to {dlt[2]:+.3f})  [{time.time() - t0:.0f}s]")
 
+# --------------------------------------------------------------------------- #
+# S4  three-category XGBoost
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("S4  THREE-CATEGORY OUTCOME (general / potential / high), XGBoost")
 print("=" * 78)
@@ -275,6 +325,9 @@ rows.append(dict(analysis="S4_three_category", classifier="XGBoost",
 rows.append(dict(analysis="S4_three_category", classifier="XGBoost",
                  scope="high risk vs general use (extreme subset)", AUROC=hg))
 
+# --------------------------------------------------------------------------- #
+# S5  continuous outcome-wave SAPS sum
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("S5  CONTINUOUS OUTCOME-WAVE SAPS SUM, XGBoost regression")
 print("=" * 78)

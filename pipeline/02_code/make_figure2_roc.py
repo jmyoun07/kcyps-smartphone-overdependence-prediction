@@ -1,3 +1,16 @@
+"""Manuscript Figure 2 — held-out ROC curves for the six classifiers.
+
+WRITTEN 2026-09-16 FOR THE REVIEW ROUND. This is NOT the script that
+produced the Figure 2 image embedded in the submitted manuscript: no such
+script survived in the project folder (ml_pipeline_final.py writes its own
+`fig1_roc.png` at a different size, and the submitted image has a 8:7 aspect
+ratio that nothing in the folder reproduces).
+
+It is written against the same frozen inputs the published figure used —
+01_data/test_predictions.csv — so the CURVES AND AUROC VALUES ARE THE
+PUBLISHED ONES. Only the styling is a reconstruction. Check it against
+04_figures/submitted/Figure2_as_submitted.png before using it in a revision.
+"""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths

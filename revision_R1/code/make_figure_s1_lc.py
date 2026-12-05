@@ -1,3 +1,8 @@
+"""Supplementary Fig. S1 - learning curves (Reviewer 1, comment 8).
+
+Reads revision_R1/results/learning_curve.csv and writes
+revision_R1/results/FigureS1_LearningCurves.png.
+"""
 import os
 import sys
 

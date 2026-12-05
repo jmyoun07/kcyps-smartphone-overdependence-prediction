@@ -1,3 +1,23 @@
+"""Generate Figure 1 (flow diagram) for the JMIR manuscript.
+
+v2 — Visually richer 4-level layout:
+    1. Combined cohort + pooling + grade-harmonization box
+    2. Combined transition-construction + outcome-wave SAPS classification box
+    3. Final analytic file
+    4. Side-by-side Development set / Held-out test set
+
+Improvements over v1:
+  - Stage-coloured headers (cohort = indigo / processing = teal /
+    final = emerald / dev = blue / test = amber).
+  - Two-tone box: filled coloured header strip on top, white body below.
+  - Drop-shadow under every box for visual depth.
+  - Exclusion boxes pushed further right with a dashed connector to the
+    main column, so they no longer crowd the main flow.
+  - Exclusion boxes are tinted light-red with a slate header strip to
+    visually separate "out" branch from the main pipeline.
+"""
+
+# --- pipeline bundle: paths resolved relative to this folder ---
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths
@@ -11,23 +31,29 @@ FIG_DIR = _paths.RERUN_FIGS
 OUT_PNG = os.path.join(FIG_DIR, "Figure1_FlowDiagram.png")
 OUT_PDF = os.path.join(FIG_DIR, "Figure1_FlowDiagram.pdf")
 
-FIG_W, FIG_H = 13.2, 11.0
+
+# ---------------------------------------------------------------------------
+# Layout constants (data coordinate system: 0–100 × 0–150)
+# ---------------------------------------------------------------------------
+FIG_W, FIG_H = 13.2, 11.0             # inches — wider to comfortably fit exclusion column
 DPI = 300
 
-X_MID = 34
-X_LEFT = 18
-X_RIGHT = 58
-X_EXCL = 86
+X_MID = 34                            # main column centre (shifted left to give excl room)
+X_LEFT = 18                           # left dev-set box centre
+X_RIGHT = 58                          # right test-set box centre
+X_EXCL = 86                           # exclusion side-box centre — pushed right, no overlap
 
-MAIN_W = 50
-EXCL_W = 26
+MAIN_W = 50                           # main column box width
+EXCL_W = 26                           # exclusion side-box width — wider so titles fit
 
+# Vertical anchors (top → bottom) for the 4 main levels
 Y_TOP = 132
 Y_MID = 96
 Y_FINAL = 60
 Y_SPLIT_LABEL = 38
 Y_DEVTEST = 16
 
+# ---- Palette (JMIR-friendly, accessible) ----
 PALETTE = {
     "cohort":     {"header": "#3B5BDB", "body": "#FFFFFF", "border": "#1E3A8A"},
     "processing": {"header": "#0CA678", "body": "#FFFFFF", "border": "#087F5B"},
@@ -37,6 +63,7 @@ PALETTE = {
     "excluded":   {"header": "#6B7280", "body": "#FEF2F2", "border": "#9CA3AF"},
 }
 
+# Style
 EDGE_MAIN = "#1F2937"
 ARROW_COL = "#1F2937"
 SHADOW_OFFSET = (0.45, -0.45)
@@ -49,14 +76,20 @@ FS_EXCL_TITLE = 9.2
 FS_EXCL_BODY = 8.5
 FONT = "DejaVu Sans"
 
-HEADER_FRAC = 0.32
+HEADER_FRAC = 0.32                    # fraction of box height used for the coloured header strip
 
+
+# ---------------------------------------------------------------------------
+# Helper renderers
+# ---------------------------------------------------------------------------
 def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
                       title_color="white", body_color="#1F2937", lw=LW,
                       title_fs=FS_TITLE, body_fs=FS_BODY):
+    """Render a two-tone box: coloured header strip on top, white body below."""
     x0 = x_center - w / 2
     y0 = y_center - h / 2
 
+    # Drop shadow
     shadow = FancyBboxPatch(
         (x0 + SHADOW_OFFSET[0], y0 + SHADOW_OFFSET[1]), w, h,
         boxstyle="round,pad=0.16,rounding_size=0.55",
@@ -65,6 +98,7 @@ def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
     )
     ax.add_patch(shadow)
 
+    # Outer box (border + body fill)
     outer = FancyBboxPatch(
         (x0, y0), w, h,
         boxstyle="round,pad=0.16,rounding_size=0.55",
@@ -73,6 +107,7 @@ def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
     )
     ax.add_patch(outer)
 
+    # Header strip — sits on top portion
     header_h = h * HEADER_FRAC
     header = FancyBboxPatch(
         (x0, y0 + h - header_h), w, header_h,
@@ -81,6 +116,7 @@ def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
         facecolor=palette["header"], zorder=3,
     )
     ax.add_patch(header)
+    # Mask the bottom half of header rounding so the header looks "joined"
     mask_h = header_h * 0.6
     mask = Rectangle(
         (x0, y0 + h - header_h), w, mask_h,
@@ -89,6 +125,7 @@ def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
     )
     ax.add_patch(mask)
 
+    # Title text on header
     ax.text(
         x_center, y_center + h / 2 - header_h / 2,
         title, ha="center", va="center",
@@ -96,6 +133,7 @@ def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
         color=title_color, zorder=4,
     )
 
+    # Body text below header
     body_top = y_center + h / 2 - header_h - 1.2
     body_text = "\n".join(body_lines)
     ax.text(
@@ -105,6 +143,7 @@ def draw_two_tone_box(ax, x_center, y_center, w, h, title, body_lines, palette,
         linespacing=1.4, zorder=4,
     )
 
+
 def draw_arrow(ax, x1, y1, x2, y2, lw=1.6, color=ARROW_COL):
     ax.add_patch(FancyArrowPatch(
         (x1, y1), (x2, y2),
@@ -112,7 +151,9 @@ def draw_arrow(ax, x1, y1, x2, y2, lw=1.6, color=ARROW_COL):
         linewidth=lw, color=color, zorder=1,
     ))
 
+
 def draw_dashed_excl_connector(ax, y_center, x_from, x_to, color="#9CA3AF"):
+    """Dashed connector — main column to exclusion box."""
     ax.add_patch(FancyArrowPatch(
         (x_from, y_center), (x_to, y_center),
         arrowstyle="-|>", mutation_scale=12,
@@ -120,12 +161,17 @@ def draw_dashed_excl_connector(ax, y_center, x_from, x_to, color="#9CA3AF"):
         linestyle=(0, (4, 2)), zorder=1,
     ))
 
+
+# ---------------------------------------------------------------------------
+# Build the figure
+# ---------------------------------------------------------------------------
 fig, ax = plt.subplots(figsize=(FIG_W, FIG_H))
 ax.set_xlim(0, 100)
 ax.set_ylim(0, 150)
 ax.set_aspect("equal")
 ax.axis("off")
 
+# ---- Level 1: combined cohorts + pooling + grade harmonization ----
 TOP_H = 24
 draw_two_tone_box(
     ax, X_MID, Y_TOP, MAIN_W, TOP_H,
@@ -155,8 +201,10 @@ draw_dashed_excl_connector(
     x_to=X_EXCL - EXCL_W / 2,
 )
 
+# Down arrow to level 2
 draw_arrow(ax, X_MID, Y_TOP - TOP_H / 2, X_MID, Y_MID + 13)
 
+# ---- Level 2: transition construction + outcome-wave SAPS classification ----
 MID_H = 27
 draw_two_tone_box(
     ax, X_MID, Y_MID, MAIN_W, MID_H,
@@ -188,8 +236,10 @@ draw_dashed_excl_connector(
     x_to=X_EXCL - EXCL_W / 2,
 )
 
+# Down arrow to level 3
 draw_arrow(ax, X_MID, Y_MID - MID_H / 2, X_MID, Y_FINAL + 12)
 
+# ---- Level 3: final analytic file ----
 FINAL_H = 23
 draw_two_tone_box(
     ax, X_MID, Y_FINAL, MAIN_W + 4, FINAL_H,
@@ -203,6 +253,7 @@ draw_two_tone_box(
     PALETTE["final"],
 )
 
+# Split arrow + label
 draw_arrow(ax, X_MID, Y_FINAL - FINAL_H / 2, X_MID, Y_SPLIT_LABEL + 3)
 ax.text(
     X_MID + 2.0, (Y_FINAL - FINAL_H / 2 + Y_SPLIT_LABEL) / 2 + 0.5,
@@ -211,6 +262,7 @@ ax.text(
     family=FONT, color="#374151", zorder=3,
 )
 
+# Y-junction lines down to dev/test boxes
 ax.add_line(Line2D(
     [X_MID, X_LEFT], [Y_SPLIT_LABEL, Y_SPLIT_LABEL],
     color=ARROW_COL, linewidth=1.4, zorder=1,
@@ -223,6 +275,7 @@ DEVTEST_H = 26
 draw_arrow(ax, X_LEFT, Y_SPLIT_LABEL, X_LEFT, Y_DEVTEST + DEVTEST_H / 2)
 draw_arrow(ax, X_RIGHT, Y_SPLIT_LABEL, X_RIGHT, Y_DEVTEST + DEVTEST_H / 2)
 
+# ---- Level 4: Development set / Held-out test set ----
 draw_two_tone_box(
     ax, X_LEFT, Y_DEVTEST, 34, DEVTEST_H,
     "Development set",

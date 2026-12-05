@@ -1,3 +1,30 @@
+"""Where, if anywhere, does the model add information beyond the SAPS score?
+
+The pooled comparison in raw_saps_benchmark.py asks whether the 455-feature model
+beats the wave-t SAPS sum overall, and finds no demonstrable difference. That
+comparison is dominated by adolescents whose current score is already high, for whom
+the score alone is nearly sufficient. The clinically interesting question is
+different and is the one the study's own early-prevention framing implies: among
+adolescents whose current score gives little signal, does the wider feature set
+identify who will cross into high risk?
+
+Strata are defined on the wave-t SAPS sum by the official banding boundaries, so they
+are not chosen from the outcome:
+
+    low        SP_SUM < 35            comfortably general use
+    middle     35 <= SP_SUM < 42      general use, approaching the potential band
+    upper      SP_SUM >= 42           already at or above the potential-risk boundary
+
+Within each stratum the frozen held-out predictions of the primary model and the raw
+SAPS sum are compared on AUROC and PR-AUC, with paired adolescent-level
+cluster-bootstrap differences. Nothing is refitted.
+
+Also reported, because it bears on how the pooled null result should be read: the
+precision of the pooled paired difference, and the difference that the held-out set
+had power to detect.
+
+Writes revision_R1/results/incremental_by_stratum.csv.
+"""
 import io
 import os
 import sys
@@ -98,6 +125,7 @@ for name, mask, lab in STRATA:
           f"PR-AUC {rec['delta_PR_AUC']:+.3f} "
           f"({rec['delta_PR_AUC_lo']:+.3f} to {rec['delta_PR_AUC_hi']:+.3f})")
 
+# how precisely could the pooled comparison have measured a difference?
 print("\n" + "=" * 78)
 print("PRECISION OF THE POOLED COMPARISON")
 print("=" * 78)

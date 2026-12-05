@@ -1,3 +1,25 @@
+"""Reviewer 1, comment 7 - does the integer coding of nominal items actually matter?
+
+Section 2.2 now records that nominal codes were passed to the classifiers as integers.
+That is a statement about the procedure; whether it cost anything is an empirical
+question, and this script answers it instead of asserting a limitation.
+
+  E1  Which columns are genuinely nominal. The prefix heuristic used in the audit is
+      replaced by the value labels stored in the raw .sav files: a column is treated as
+      nominal when its labelled categories are not an ordered series (no monotone
+      wording such as never/rarely/often, no numeric anchors), judged from the label
+      text and the absence of an ordinal pattern.
+
+  E2  One-hot experiment. The genuinely nominal columns are expanded into indicator
+      columns and the primary model and the linear baseline are refitted on the frozen
+      split, with hyperparameters unchanged, so any difference is attributable to the
+      encoding alone. Paired adolescent-level cluster-bootstrap differences are reported.
+
+  E3  Paired interval for the scale-score comparison of D5, which the earlier run
+      reported as point estimates only.
+
+Writes revision_R1/results/encoding_experiment.csv.
+"""
 import io
 import os
 import re
@@ -76,6 +98,7 @@ ids = df["ID"].astype("int64").values
 dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20,
                                 random_state=SEED).split(df[feat].values, y, groups=ids))
 
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("E1  WHICH FLAGGED COLUMNS ARE GENUINELY NOMINAL, FROM THE RAW VALUE LABELS")
 print("=" * 78)
@@ -122,6 +145,7 @@ for r in rows:
     print(f"    {r['feature']:16s} {r['n_labels']:>3} labels  {r['verdict']:<32} "
           f"{r['example_labels'][:52]}")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("E2  ONE-HOT EXPERIMENT ON THE GENUINELY NOMINAL COLUMNS")
 print("=" * 78)
@@ -143,6 +167,7 @@ for i, k in enumerate(ids[te]):
 G = {k: np.asarray(v) for k, v in G.items()}
 KEYS = np.array(list(G.keys()))
 
+
 def fit(Xm, linear):
     steps = [("imp", SimpleImputer(strategy="median"))]
     if linear:
@@ -158,6 +183,7 @@ def fit(Xm, linear):
     pipe.fit(A[dev], y[dev])
     return pipe.predict_proba(A[te])[:, 1]
 
+
 def paired(pa, pb, n=2000):
     rng = np.random.default_rng(SEED)
     da, dp = [], []
@@ -171,6 +197,7 @@ def paired(pa, pb, n=2000):
     return (float(np.mean(da)), float(np.percentile(da, 2.5)),
             float(np.percentile(da, 97.5)), float(np.mean(dp)),
             float(np.percentile(dp, 2.5)), float(np.percentile(dp, 97.5)))
+
 
 for name, linear in (("XGBoost", False), ("Elastic-net Logistic Regression", True)):
     t0 = time.time()

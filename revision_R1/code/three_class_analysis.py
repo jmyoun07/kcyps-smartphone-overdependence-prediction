@@ -1,3 +1,24 @@
+"""Reviewer 2, comment 2 - the potential-risk group as an outcome in its own right.
+
+All analyses use the full-spectrum file (13,630 transitions) and the adolescent-level
+80/20 split of Supplementary Methods S1, with the frozen XGBoost hyperparameters and
+SMOTE+ENN inside the pipeline.
+
+  C1  Three-class model (general use / potential risk / high risk): one-vs-rest AUROC
+      and PR-AUC per class with adolescent-level cluster-bootstrap CIs, the macro
+      average, the confusion matrix and per-class recall and precision at the most
+      probable class, macro-F1, and quadratic-weighted kappa for the ordered outcome.
+  C2  Binary elevated-risk model (potential or high risk versus general use), the
+      contrast that corresponds to early intervention: AUROC, PR-AUC and the
+      threshold metrics at an F1-optimal threshold derived on 5-fold development
+      out-of-fold predictions.
+  C3  Onset: among transitions from general use at wave t, entry into potential or
+      high risk at t+1, scored by the C2 model and by the SAPS sum alone.
+  C4  Where transitions ending in potential risk fall in the ranking of a model built
+      as in the primary analysis (trained on the two extreme bands only).
+
+Writes revision_R1/results/three_class.csv (once, at the end).
+"""
 import io
 import json
 import os
@@ -36,12 +57,14 @@ y_ord = F["y_ord"].astype(int).values
 dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
                .split(X, F["y_bin3"].astype(int).values, groups=ids))
 assert (np.load(os.path.join(RES, "fs_test_index.npy")) == te).all()
+# band at wave t, by the rule applied to the outcome wave
 s_t, d_t = F["SP_SUM"].astype(float).values, F["SP_DAILY"].astype(float).values
 band_t = np.where(np.isnan(s_t), -1,
                   np.where(s_t >= 45, 2, np.where((s_t >= 42) | (d_t >= 14), 1, 0)))
 saps_imp = np.where(np.isnan(s_t), np.nanmedian(s_t[dev]), s_t)
 LAB = {0: "general use", 1: "potential risk", 2: "high risk"}
 rows = []
+
 
 def fauc(y, s):
     pos = y == 1
@@ -51,13 +74,16 @@ def fauc(y, s):
     r = rankdata(s)
     return (r[pos].sum() - n1 * (n1 + 1) / 2) / (n1 * n0)
 
+
 def groups(g):
     out = {}
     for i, k in enumerate(g):
         out.setdefault(k, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
 
+
 def boot(stat_fns, gid, n=NBOOT):
+    """stat_fns: dict name -> f(index array) ; returns point, lo, hi per name."""
     grp = groups(gid)
     keys = np.array(list(grp.keys()))
     rng = np.random.default_rng(SEED)
@@ -71,6 +97,7 @@ def boot(stat_fns, gid, n=NBOOT):
     return {k: (pt[k], np.nanpercentile(bs[k], 2.5), np.nanpercentile(bs[k], 97.5))
             for k in stat_fns}
 
+
 def pipe(multi=False):
     p = dict(BEST["XGBoost"])
     extra = dict(objective="multi:softprob", num_class=3) if multi else \
@@ -81,9 +108,12 @@ def pipe(multi=False):
                                                   tree_method="hist", n_jobs=-1,
                                                   verbosity=0))])
 
+
 def add(**k):
     rows.append(k)
 
+
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("C1  THREE-CLASS MODEL")
 print("=" * 78)
@@ -121,6 +151,7 @@ for k in (0, 1, 2):
     add(analysis="C1_counts", cls=LAB[k], n_test=int((yt == k).sum()),
         n_dev=int((y_ord[dev] == k).sum()))
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("C2  BINARY ELEVATED RISK (potential or high vs general use)")
 print("=" * 78)
@@ -141,6 +172,7 @@ pe = me.predict_proba(X[te])[:, 1]
 yte = ye[te]
 fl = (pe >= thr).astype(int)
 
+
 def _thrm(r):
     y_, f_ = yte[r], fl[r]
     tp, fn = ((f_ == 1) & (y_ == 1)).sum(), ((f_ == 0) & (y_ == 1)).sum()
@@ -148,6 +180,7 @@ def _thrm(r):
     return dict(sens=tp / (tp + fn), spec=tn / (tn + fp),
                 ppv=tp / (tp + fp) if tp + fp else np.nan, npv=tn / (tn + fn),
                 f1=2 * tp / (2 * tp + fp + fn))
+
 
 fns = {"AUROC": lambda r: fauc(yte[r], pe[r]),
        "PR-AUC": lambda r: average_precision_score(yte[r], pe[r]),
@@ -164,6 +197,7 @@ for k, (v, lo, hi) in res.items():
     print(f"  {k:<30} {v:.3f} ({lo:.3f}-{hi:.3f})")
 print(f"  prevalence {yte.mean():.3f}; threshold {thr:.2f}  [{time.time() - t0:.0f}s]")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("C3  ONSET AMONG TRANSITIONS FROM GENERAL USE AT WAVE t")
 print("=" * 78)
@@ -181,6 +215,7 @@ for k, (v, lo, hi) in res.items():
     print(f"  {k:<30} {v:.3f} ({lo:.3f}-{hi:.3f})")
 print(f"  n {int(sub.sum())}, onset {int(ys.sum())} ({100 * ys.mean():.1f}%)")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("C4  POTENTIAL-RISK TRANSITIONS UNDER THE PRIMARY DESIGN")
 print("=" * 78)

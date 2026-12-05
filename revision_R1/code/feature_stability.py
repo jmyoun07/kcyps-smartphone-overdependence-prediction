@@ -1,3 +1,22 @@
+"""Reviewer 2, comment 5 - is the predictor structure stable across grade transitions?
+
+The developmental reading of the per-grade results implies that what predicts the
+outcome changes as adolescents get older. That is testable with the attributions the
+model already produces.
+
+  F1  The primary configuration is refitted on the development set and SHAP values are
+      computed for every held-out transition; group-level importance (sum of mean
+      absolute SHAP over the items of a group) is then computed separately within each
+      grade transition, with adolescent-level cluster-bootstrap CIs.
+  F2  Agreement between transitions is summarized by the Spearman correlation of the
+      group rankings, pairwise and with the pooled ranking, with bootstrap CIs.
+  F3  The share of total attribution carried by the SAPS-derived columns, by the
+      study-design indicators and by the psychosocial groups is reported per
+      transition, since a developmental consolidation account implies that the weight
+      on current symptom status should change across transitions.
+
+Writes revision_R1/results/feature_stability.csv.
+"""
 import io
 import json
 import os
@@ -111,10 +130,18 @@ grp = {k: np.asarray(v) for k, v in grp.items()}
 keys = np.array(list(grp.keys()))
 rows = []
 
+
 def imp_by(idx, drop_design=False):
+    """Group-level summed mean absolute SHAP for the given rows.
+
+    The wave indicator is constant inside a grade transition, so its attribution is an
+    artefact of the stratification; rank comparisons across transitions therefore drop
+    the two study-design indicators.
+    """
     m = np.abs(sv[idx]).mean(axis=0)
     s_ = pd.Series({g: m[c].sum() for g, c in cols.items()})
     return s_.drop(labels=[g for g in DESIGN_G if g in s_]) if drop_design else s_
+
 
 pooled = imp_by(np.arange(len(te)))
 per = {t: imp_by(np.where(tte == t)[0]) for t in TR}

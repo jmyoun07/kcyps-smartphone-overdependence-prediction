@@ -1,3 +1,23 @@
+"""Reviewer 1, comment 8 - sample-size rationale, fold composition, search spaces.
+
+  S1  Minimum sample size for developing a prediction model with a binary outcome
+      (Riley et al., 2020): the three criteria of shrinkage of at least 0.9, optimism
+      in Nagelkerke R2 of at most 0.05, and precise estimation of the overall risk,
+      evaluated for the candidate-parameter counts actually used or considered here,
+      455 item-level columns, 42 scale scores, 10 SAPS-derived columns and 2 columns.
+      The anticipated Cox-Snell R2 is taken both from the held-out performance of the
+      recalibrated primary model and from the conventional conservative default of
+      15 % of its maximum.
+
+  S2  Number of transitions and of high-risk transitions in every fold of every
+      resampling scheme used: the inner 3-fold search, the outer 5-fold threshold
+      derivation, and the 15 folds of the repeated grouped cross-validation.
+
+  S3  Hyperparameter search spaces, transcribed from ml_pipeline_final.py, and the
+      values selected.
+
+Writes revision_R1/results/sample_size.csv, fold_composition.csv, hyperparameters.csv.
+"""
 import io
 import json
 import os
@@ -28,18 +48,22 @@ dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20,
 phi = y[dev].mean()
 n_dev, e_dev = len(dev), int(y[dev].sum())
 
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("S1  MINIMUM SAMPLE SIZE (Riley et al., 2020)")
 print("=" * 78)
 ln_null_per = phi * np.log(phi) + (1 - phi) * np.log(1 - phi)
 max_r2 = 1 - np.exp(2 * ln_null_per)
 
+# anticipated R2_CS from the recalibrated primary model on held-out data
 oof = np.load(os.path.join(RES, "oof_dev_xgboost.npy"))
 loc = np.load(os.path.join(RES, "local_test_xgboost.npy"))
+
 
 def logit(p):
     p = np.clip(p, EPS, 1 - EPS)
     return np.log(p / (1 - p))
+
 
 platt = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000)
 platt.fit(logit(oof).reshape(-1, 1), y[dev])
@@ -55,6 +79,7 @@ print(f"development: n {n_dev:,}, events {e_dev}, outcome proportion {phi:.4f}; 
 print(f"anticipated Cox-Snell R2: empirical {r2_emp:.4f} (recalibrated primary model on "
       f"held-out data); conservative default {r2_cons:.4f}")
 
+
 def riley(P, r2):
     S = 0.9
     n1 = P / ((S - 1) * np.log(1 - r2 / S))
@@ -64,6 +89,7 @@ def riley(P, r2):
     n = int(np.ceil(max(n1, n2, n3)))
     return dict(n1=n1, n2=n2, n3=n3, n_required=n, events_required=n * phi,
                 epp_required=n * phi / P, S2=S2)
+
 
 rows = []
 for P, lab in ((455, "455 item-level columns (primary model)"),
@@ -87,6 +113,7 @@ for P, lab in ((455, "455 item-level columns (primary model)"),
 pd.DataFrame(rows).to_csv(os.path.join(RES, "sample_size.csv"), index=False,
                           encoding="utf-8")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("S2  TRANSITIONS AND HIGH-RISK TRANSITIONS IN EVERY FOLD")
 print("=" * 78)
@@ -115,6 +142,7 @@ for sch, g in FR.groupby("scheme", sort=False):
           f"{int(g.n_val.max()):,}")
 print(f"  held-out test set: n {len(te):,}, events {int(y[te].sum())}")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("S3  HYPERPARAMETER SEARCH SPACES AND SELECTED VALUES")
 print("=" * 78)

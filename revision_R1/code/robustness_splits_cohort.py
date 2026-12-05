@@ -1,3 +1,31 @@
+"""Reviewer 1, comment 3 - split stability and internal-external validation.
+
+Three analyses on the primary analytic file (10,972 transitions):
+
+  R1  seed variation. Twenty repeated grouped 80/20 splits (GroupShuffleSplit,
+      seeds 42 and 1-19) for the primary model, and five of those seeds for all
+      six classifiers, to show how much held-out performance moves with the
+      split. The decision threshold is NOT re-tuned per seed: the frozen
+      operating point of the submitted analysis is transported, which is the
+      quantity a deployment would actually inherit.
+
+  R2  internal-external validation by cohort, which in this design is also a
+      calendar-period holdout. The m1 panel contributes outcome waves in
+      2019-2021 (spanning the onset of the COVID-19 pandemic) and the e4 panel
+      in 2022-2024; the two panels share no adolescent. Training on one panel
+      and testing on the whole of the other is therefore simultaneously a
+      cohort holdout and a temporal holdout, and the two cannot be separated.
+      Both directions are run for all six classifiers. For the primary model a
+      second threshold is also derived from the training cohort's own 5-fold
+      out-of-fold predictions, so that nothing from the test cohort is used.
+
+  R3  per-transition discrimination inside each holdout direction, which is a
+      per-calendar-year breakdown (m1: 2019 / 2020 / 2021; e4: 2022 / 2023 /
+      2024). No extra model fitting.
+
+Hyperparameters are the frozen Optuna optima of the submitted analysis.
+Writes revision_R1/results/robustness_results.csv.
+"""
 import io
 import os
 import sys
@@ -103,6 +131,7 @@ for c in ("m1", "e4"):
 print("  the two panels share no adolescent, and their outcome years do not "
       "overlap, so a cohort holdout is also a calendar-period holdout\n")
 
+
 def mk(name):
     p = BEST[name]
     if name == "XGBoost":
@@ -128,6 +157,7 @@ def mk(name):
     steps += [("smote_enn", SMOTEENN(random_state=SEED)), ("clf", m)]
     return ImbPipeline(steps)
 
+
 def metrics(yt, yp, thr):
     pred = (yp >= thr).astype(int)
     tn, fp, fn, tp = confusion_matrix(yt, pred, labels=[0, 1]).ravel()
@@ -140,11 +170,13 @@ def metrics(yt, yp, thr):
                 PPV=tp / (tp + fp) if tp + fp else np.nan,
                 NPV=tn / (tn + fn) if tn + fn else np.nan)
 
+
 def _groups(gid):
     out = {}
     for i, g in enumerate(gid):
         out.setdefault(g, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
+
 
 def cluster_ci(yt, yp, gid, thr, n_boot=2000, seed=SEED):
     point = metrics(yt, yp, thr)
@@ -161,7 +193,9 @@ def cluster_ci(yt, yp, gid, thr, n_boot=2000, seed=SEED):
     return {k: (point[k], float(np.percentile(boot[k], 2.5)),
                 float(np.percentile(boot[k], 97.5))) for k in point}
 
+
 def oof_threshold(name, idx):
+    """F1-optimal threshold from 5-fold OOF predictions inside idx only."""
     skf = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=SEED)
     oof = np.zeros(len(idx))
     for tr, va in skf.split(X[idx], y[idx], groups=ids[idx]):
@@ -172,11 +206,17 @@ def oof_threshold(name, idx):
     f1s = [f1_score(y[idx], (oof >= t).astype(int), zero_division=0) for t in grid]
     return float(grid[int(np.argmax(f1s))])
 
+
 rows = []
+
 
 def save():
     pd.DataFrame(rows).to_csv(CSV, index=False, encoding="utf-8")
 
+
+# --------------------------------------------------------------------------- #
+# R1  seed variation
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("R1  REPEATED GROUPED 80/20 SPLITS (frozen threshold, no re-tuning)")
 print("=" * 78)
@@ -207,6 +247,9 @@ for name in CLFS:
                      AUROC_q75=np.percentile(a, 75)))
     save()
 
+# --------------------------------------------------------------------------- #
+# R2  internal-external validation by cohort / calendar period
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("R2  INTERNAL-EXTERNAL VALIDATION BY COHORT (= CALENDAR PERIOD)")
 print("=" * 78)
@@ -237,6 +280,7 @@ for train_c, test_c in (("m1", "e4"), ("e4", "m1")):
               f"sens {m['sensitivity'][0]:.3f}  spec {m['specificity'][0]:.3f}  "
               f"PPV {m['PPV'][0]:.3f}  [{time.time() - t0:.0f}s]")
 
+    # primary model: threshold re-derived inside the training cohort only
     t0 = time.time()
     thr_in = oof_threshold(PRIMARY, tr_idx)
     te_idx, pv = probs[(train_c, PRIMARY)]
@@ -255,6 +299,9 @@ for train_c, test_c in (("m1", "e4"), ("e4", "m1")):
           f"spec {m['specificity'][0]:.3f}  F1 {m['F1'][0]:.3f}  "
           f"[{time.time() - t0:.0f}s]")
 
+# --------------------------------------------------------------------------- #
+# R3  per-outcome-year discrimination inside each holdout
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("R3  PER-OUTCOME-YEAR DISCRIMINATION INSIDE EACH COHORT HOLDOUT (primary model)")
 print("=" * 78)

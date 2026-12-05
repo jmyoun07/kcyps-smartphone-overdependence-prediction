@@ -1,3 +1,29 @@
+"""Reviewer 1, comment 2 - development-only model selection by repeated grouped CV.
+
+The submitted manuscript selected XGBoost partly on held-out test metrics, which
+makes the test estimate a selection-contaminated one. This script moves the whole
+selection step inside the development set:
+
+  * 3 repeats x 5-fold StratifiedGroupKFold on the PRIMARY development set
+    (8,775 transitions, 3,707 adolescents), grouped by adolescent ID, shuffle
+    seeds 42 / 43 / 44, identical pipeline and frozen hyperparameters.
+  * Prespecified rule: the primary model is the classifier with the highest mean
+    fold AUROC over the 15 folds; if two classifiers are within 0.005 mean AUROC,
+    the tie is broken by higher mean fold F1 at the fold-specific F1-optimal
+    threshold.
+  * Rank stability: how often each classifier is best across the 15 folds.
+  * Paired fold-level differences against the selected classifier.
+  * The decision threshold is re-derived from the repeat-1 pooled out-of-fold
+    predictions, reproducing the submitted procedure.
+
+Nothing here touches the held-out test set, so the test evaluation of the selected
+model remains a single untouched confirmatory evaluation. The comparison is
+conditional on the frozen hyperparameters: a fully nested design would repeat the
+80-trial Optuna search inside every outer fold (6 models x 15 folds x 80 trials),
+which was computationally infeasible.
+
+Writes revision_R1/results/selection_repeated_cv.csv and _folds.csv.
+"""
 import io
 import os
 import sys
@@ -76,6 +102,9 @@ PRETTY = {"XGBoost": "XGBoost", "LightGBM": "LightGBM", "CatBoost": "CatBoost",
           "RandomForest": "Random Forest", "ExtraTrees": "Extra Trees",
           "LogRegEN": "Elastic-net Logistic Regression"}
 
+# --------------------------------------------------------------------------- #
+# The primary analytic file and the submitted development / test partition
+# --------------------------------------------------------------------------- #
 df = _paths.load_transitions()
 feat = [c for c in df.columns if c not in ("y", "ID", "TRANSITION")]
 X = df[feat].astype(float).values
@@ -93,6 +122,7 @@ print(f"development set n = {len(dev):,} transitions / {pd.Series(gd).nunique():
 print(f"held-out test set n = {len(te):,} - NOT touched by this script")
 print(f"design: {len(REPEAT_SEEDS)} repeats x {N_FOLDS}-fold StratifiedGroupKFold "
       f"(seeds {REPEAT_SEEDS}), frozen hyperparameters\n")
+
 
 def mk(name):
     p = BEST[name]
@@ -119,12 +149,17 @@ def mk(name):
     steps += [("smote_enn", SMOTEENN(random_state=SEED)), ("clf", m)]
     return ImbPipeline(steps)
 
+
 def f1_opt(yt, yp):
     grid = np.linspace(0.01, 0.99, 99)
     f1s = [f1_score(yt, (yp >= t).astype(int), zero_division=0) for t in grid]
     b = int(np.argmax(f1s))
     return float(grid[b]), float(f1s[b])
 
+
+# --------------------------------------------------------------------------- #
+# Repeated grouped CV
+# --------------------------------------------------------------------------- #
 fold_rows = []
 oof = {name: {} for name in CLFS}
 for name in CLFS:
@@ -157,6 +192,9 @@ for name in CLFS:
 
 FR = pd.DataFrame(fold_rows)
 
+# --------------------------------------------------------------------------- #
+# Prespecified selection rule
+# --------------------------------------------------------------------------- #
 summary = []
 for name in CLFS:
     f = FR[FR.classifier == name]
@@ -177,11 +215,13 @@ contenders = S[S.mean_AUROC >= best_auc - TIE_MARGIN]
 selected = (contenders.sort_values("mean_fold_F1", ascending=False).classifier.iloc[0]
             if len(contenders) > 1 else S.classifier.iloc[0])
 
+# rank stability across the 15 folds
 wide = FR.pivot_table(index=["repeat", "fold"], columns="classifier", values="AUROC")
 best_per_fold = wide.idxmax(axis=1)
 S["folds_ranked_first"] = S.classifier.map(best_per_fold.value_counts()).fillna(0).astype(int)
 S["mean_rank"] = S.classifier.map(wide.rank(axis=1, ascending=False).mean())
 
+# paired fold-level differences against the selected classifier
 for name in CLFS:
     d = wide[selected] - wide[name]
     S.loc[S.classifier == name, "paired_diff_vs_selected"] = d.mean()

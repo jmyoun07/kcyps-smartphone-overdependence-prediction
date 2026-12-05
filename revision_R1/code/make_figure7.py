@@ -1,3 +1,10 @@
+"""Figure 7 - how the grouped feature-importance ranking depends on the method.
+
+Three panels over the same set of scales: the summed mean absolute SHAP used in the
+submitted Figures 4 and 5, the same quantity divided by the number of items, and
+grouped permutation importance, which permutes every item of a scale jointly and is
+therefore not inflated by the length of a battery.
+"""
 import os
 import sys
 
@@ -25,12 +32,14 @@ SAPS = ["SAPS mean score", "SAPS sum score", "SAPS tolerance", "SAPS withdrawal"
         "SAPS change from baseline", "SAPS slope", "Prior high-risk"]
 DESIGN = ["Wave", "Cohort"]
 
+
 def colour(name):
     if name in SAPS:
         return "#b03a2e"
     if name in DESIGN:
         return "#909497"
     return "#1f4e79"
+
 
 PANELS = [("perm_importance", "A  Grouped permutation importance\n(AUROC drop, whole "
                               "scale permuted)", "AUROC drop"),

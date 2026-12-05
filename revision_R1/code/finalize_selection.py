@@ -1,3 +1,26 @@
+"""Recompute the development-set selection summary under the final rule.
+
+The first draft of selection_repeated_cv.py broke near-ties in mean fold AUROC by
+mean fold F1-score at the fold-specific F1-optimal threshold. That tie-break is
+inconsistent with the argument made elsewhere in this revision, namely that a
+threshold-dependent metric cannot rank classifiers whose F1-optimal thresholds
+differ. It also required two arbitrary choices, a tie margin and a tie-break
+metric, rather than one.
+
+The final rule is therefore the simplest defensible one:
+
+    primary model = the classifier with the highest mean fold AUROC across the
+                    15 folds of the repeated grouped cross-validation.
+
+AUROC is the sole criterion because it is threshold-free and comparable across
+classifiers. Mean fold PR-AUC and mean fold F1-score are retained in the output as
+descriptive columns only. The separation between the leading classifiers is
+reported alongside the standard error of the mean fold AUROC, so that a reader can
+see directly how weakly the designation is supported.
+
+This script reads selection_repeated_cv_folds.csv, which contains every fold, and
+rewrites selection_repeated_cv.csv. No model is refitted.
+"""
 import json
 import os
 import sys
@@ -18,6 +41,10 @@ PRETTY = {"XGBoost": "XGBoost", "LightGBM": "LightGBM", "CatBoost": "CatBoost",
 F = pd.read_csv(os.path.join(RES, "selection_repeated_cv_folds.csv"))
 prev = pd.read_csv(os.path.join(RES, "selection_repeated_cv.csv"))
 thr_prev = prev.set_index("classifier")["prespecified_threshold_rep1"].to_dict()
+# The first draft recorded the repeat-1 out-of-fold threshold only for the model it
+# selected. For any other model, fall back to the threshold frozen in the submitted
+# analysis, which came from the same procedure (5-fold out-of-fold on the development
+# set, seed 42) and is the value the reported test metrics were computed at.
 FROZEN = json.load(open(os.path.join(BUNDLE, "03_results", "thresholds.json")))
 
 wide = F.pivot_table(index=["repeat", "fold"], columns="classifier", values="AUROC")
@@ -51,6 +78,10 @@ for c in CLFS:
     S.loc[S.classifier == c, "paired_diff_hi"] = d.mean() + 1.96 * d.sem()
 
 S["selected"] = S.classifier == selected
+# Always report the threshold frozen in the primary analysis: it comes from the same
+# procedure as repeat 1 (5-fold out-of-fold on the development set, seed 42) and is the
+# value at which every reported threshold-dependent metric was computed, so quoting a
+# freshly recomputed value would create a mismatch with Table 3.
 thr_sel = FROZEN[selected]
 thr_src = ("F1-optimal on the development out-of-fold predictions, as frozen in the "
            "primary analysis")

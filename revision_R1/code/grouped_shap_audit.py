@@ -1,3 +1,38 @@
+"""Reviewer 1, comment 6 - audit of the grouped SHAP procedure.
+
+The submitted figures aggregated SHAP by SUMMING mean absolute SHAP across the items
+of each scale, and the beeswarm colour channel was the mean of the z-standardised item
+values. Neither choice was documented in the manuscript, and summing is not invariant
+to the number of items. This script audits both.
+
+Part A, exact and consistent with the published figures (no model is refitted):
+
+  A1  item counts per scale, recovered by applying the published grouping rule to the
+      455 feature names, and the per-item normalised importance obtained by dividing
+      the frozen group totals by those counts.
+  A2  the association between item count and the frozen summed importance, which is
+      the quantity the reviewer suspects: Spearman rho and the rank shift between the
+      summed and per-item rankings.
+  A3  internal structure of every multi-item scale on the analytic data: mean absolute
+      pairwise Spearman correlation, Cronbach's alpha, the share of variance taken by
+      the first principal component of the z-standardised block, and the proportion of
+      items whose first-component loading is positive. The last two decide whether the
+      beeswarm colour channel, a mean of z-scores, represents anything directional.
+
+Part B, requiring a fitted model, so run on a locally refitted XGBoost and reported as
+a method comparison rather than as a replacement for the published values:
+
+  B1  grouped permutation importance: all items of a scale are permuted jointly and
+      the drop in held-out AUROC is recorded, repeated 20 times. Permuting a whole
+      battery jointly measures the contribution of the battery, so this does not
+      inherit the item-count problem, and it is robust to within-scale correlation
+      because correlated items are permuted together.
+  B2  stability of the summed-SHAP ranking across 1,000 bootstrap resamples of the
+      SHAP sample.
+  B3  rank agreement between the three groupings.
+
+Writes revision_R1/results/grouped_shap_audit.csv and _stability.csv.
+"""
 import io
 import os
 import sys
@@ -67,6 +102,9 @@ import _paths
 
 BEST = json.load(open(os.path.join(BUNDLE, "03_results", "best_hyperparameters.json")))
 
+# --------------------------------------------------------------------------- #
+# the published grouping rule, copied verbatim from recompute_shap_xgboost.py
+# --------------------------------------------------------------------------- #
 FEATURE_LABELS = {
     "SP_MEAN": "SAPS mean score", "SP_SUM": "SAPS sum score",
     "SP_TOLERANCE": "SAPS tolerance", "SP_WITHDRAWAL": "SAPS withdrawal",
@@ -92,6 +130,7 @@ _DOM = [("YPSY1", "Self-esteem"), ("YPSY2", "Depression"), ("YPSY3", "Social anx
         ("P_PYBRT", "Mother info"), ("P_PHOM", "Household structure"),
         ("P_PINC", "Household income")]
 
+
 def group_of(code):
     if code in FEATURE_LABELS:
         return FEATURE_LABELS[code]
@@ -99,6 +138,7 @@ def group_of(code):
         if code.startswith(pref):
             return lab
     return None
+
 
 df = _paths.load_transitions()
 feat = [c for c in df.columns if c not in ("y", "ID", "TRANSITION")]
@@ -128,6 +168,7 @@ imp_med = SimpleImputer(strategy="median").fit(df[feat].values[dev])
 Xte = imp_med.transform(df[feat].values[te])
 Xte_df = pd.DataFrame(Xte, columns=feat)
 
+
 def cronbach(block):
     k = block.shape[1]
     if k < 2:
@@ -137,6 +178,7 @@ def cronbach(block):
     if tot <= 0:
         return np.nan
     return k / (k - 1) * (1 - v.sum() / tot)
+
 
 rows = []
 for g, codes in sorted(group_codes.items()):
@@ -199,6 +241,7 @@ for _, r in A[A.n_items >= 8].sort_values("summed_shap", ascending=False).head(8
           f"{r.cronbach_alpha:>6.3f}  PC1 {100 * r.pc1_variance_share:>5.1f} %  "
           f"same-sign loadings {100 * r.share_items_positive_pc1_loading:>5.1f} %")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("PART B  METHOD COMPARISON ON A LOCALLY REFITTED MODEL")
 print("=" * 78)
@@ -248,6 +291,7 @@ print(f"rank agreement, per-item SHAP vs permutation    Spearman rho "
 
 A.to_csv(os.path.join(RES, "grouped_shap_audit.csv"), index=False, encoding="utf-8")
 
+# ---- B2 stability of the summed-SHAP ranking ----
 import shap
 sub = rng.choice(len(te), size=min(1000, len(te)), replace=False)
 Xsub = SimpleImputer(strategy="median").fit(df[feat].values[dev]).transform(

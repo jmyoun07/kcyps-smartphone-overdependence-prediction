@@ -1,3 +1,10 @@
+"""Single source of truth for every number quoted in the revision deliverables.
+
+Each loader reads one of the result files written by the analysis scripts in this
+folder, so the manuscript, supplementary file, abstract, highlights and response
+letter cannot drift from what the analyses produced. Set REV_RESULTS to point the
+loaders at a different results directory.
+"""
 import os
 
 import numpy as np
@@ -13,6 +20,7 @@ PRETTY = {"XGBoost": "XGBoost", "LightGBM": "LightGBM", "CatBoost": "CatBoost",
           "RandomForest": "Random Forest", "ExtraTrees": "Extra Trees",
           "LogRegEN": "Elastic-net Logistic Regression"}
 
+# Frozen primary held-out results as printed in the submitted manuscript.
 SUBMITTED = {
     "XGBoost": (0.819, 0.767, 0.866, 0.409, 0.958, 0.935, 0.347),
     "ExtraTrees": (0.819, 0.766, 0.866, 0.409, 0.950, 0.927, 0.321),
@@ -22,6 +30,7 @@ SUBMITTED = {
     "LogRegEN": (0.742, 0.685, 0.793, 0.333, 0.922, 0.897, 0.215),
 }
 
+# Sample-composition figures verified by build_fullspectrum.py.
 FLOW = dict(enrolled=5197, m1=2590, e4=2607, candidate=15591, missing=1961,
             fullspec=13630, fullspec_ids=4882, general=10455, potential=2658,
             high=517, primary=10972, primary_ids=4634,
@@ -34,12 +43,16 @@ FLOW = dict(enrolled=5197, m1=2590, e4=2607, candidate=15591, missing=1961,
             fs_te_extreme=2195, fs_te_extreme_prev=4.56,
             fs_dev_extreme=8777, fs_dev_extreme_prev=4.75)
 
+# Outcome distribution before exclusion, by grade transition:
+# general / potential / high counts, then the same as percentages, then the denominator.
 BY_TRANSITION = {
     "G7-to-G8": (3624, 914, 154, 77.24, 19.48, 3.28, 4692),
     "G8-to-G9": (3424, 940, 214, 74.79, 20.53, 4.67, 4578),
     "G9-to-G10": (3407, 804, 149, 78.14, 18.44, 3.42, 4360),
 }
 
+# Development-set figures printed by the submitted pipeline
+# (03_results/model_performance.csv): inner 3-fold CV AUROC, 5-fold out-of-fold AUROC.
 DEV_FROZEN = {
     "XGBoost": (0.8111, 0.8133), "CatBoost": (0.8127, 0.8088),
     "ExtraTrees": (0.8106, 0.8068), "LightGBM": (0.8144, 0.8062),
@@ -51,7 +64,9 @@ COHORT_YEARS = {"m1": "2019-2021", "e4": "2022-2024"}
 COHORT_N = {"m1": (5427, 2344, 268, 4.94), "e4": (5545, 2290, 249, 4.49)}
 FROZEN_TEST_POS = 93
 
+
 def load():
+    """Spectrum-restriction sensitivity analyses (Reviewer 1, comment 1)."""
     df = pd.read_csv(os.path.join(RES, "sensitivity_results.csv"))
     out = {}
 
@@ -72,7 +87,9 @@ def load():
         out["s5"][r.scope] = r.AUROC if (v is None or pd.isna(v)) else v
     return out
 
+
 def load_selection():
+    """Development-set repeated grouped CV and the prespecified selection (comment 2)."""
     S = pd.read_csv(os.path.join(RES, "selection_repeated_cv.csv"))
     F = pd.read_csv(os.path.join(RES, "selection_repeated_cv_folds.csv"))
     sel = S.loc[S["selected"], "classifier"].iloc[0]
@@ -82,7 +99,9 @@ def load_selection():
                 n_folds=int(F.groupby("classifier").size().iloc[0]),
                 thr=float(S.loc[S["selected"], "prespecified_threshold_rep1"].iloc[0]))
 
+
 def load_robustness():
+    """Split stability and internal-external validation (comment 3)."""
     R = pd.read_csv(os.path.join(RES, "robustness_results.csv"))
     holdout = {}
     for _, r in R[R.analysis == "R2_cohort_holdout"].iterrows():
@@ -95,7 +114,9 @@ def load_robustness():
                 per_year=R[R.analysis == "R3_per_year"].sort_values(
                     ["train_cohort", "outcome_year"]))
 
+
 def load_performance():
+    """Extended metrics, calibration, decision curve, thresholds (comment 4)."""
     P = pd.read_csv(os.path.join(RES, "performance_extended.csv"))
     C = pd.read_csv(os.path.join(RES, "calibration.csv"))
     D = pd.read_csv(os.path.join(RES, "decision_curve.csv"))
@@ -111,7 +132,9 @@ def load_performance():
                 variants=list(dict.fromkeys(C[C.analysis == "P3_recalibration"].variant)),
                 dca=D, thr={r.label: r for _, r in T.iterrows()}, thr_table=T)
 
+
 def load_incremental():
+    """Feature hierarchy, nested feature sets, SAPS-score benchmark (comment 5)."""
     H = pd.read_csv(os.path.join(RES, "shap_full_hierarchy.csv"))
     I = pd.read_csv(os.path.join(RES, "incremental_value.csv"))
     B = pd.read_csv(os.path.join(RES, "raw_saps_benchmark.csv"))
@@ -136,13 +159,17 @@ def load_incremental():
                        for _, r in B[B.analysis == "M0_matched_flag"].iterrows()},
                 sets=list(dict.fromkeys(I[I.analysis == "I2_nested"].model)))
 
+
 def load_stratum():
+    """Incremental value by stratum of the wave-t SAPS score, and pooled precision."""
     S = pd.read_csv(os.path.join(RES, "incremental_by_stratum.csv"))
     strata = {r.stratum: r for _, r in S[S.analysis == "stratum"].iterrows()}
     return dict(strata=strata, precision=S[S.analysis == "precision"].iloc[0],
                 order=[k for k in ("low", "middle", "upper") if k in strata])
 
+
 def load_audit():
+    """Grouped-SHAP audit: counts, three metrics, internal structure, stability."""
     A = pd.read_csv(os.path.join(RES, "grouped_shap_audit.csv"))
     S = pd.read_csv(os.path.join(RES, "grouped_shap_stability.csv"))
     multi = A[(A.n_items >= 2) & A.summed_shap.notna()]
@@ -171,7 +198,9 @@ def load_audit():
                 perm_order=list(A.sort_values("perm_importance",
                                               ascending=False).scale))
 
+
 def load_provenance():
+    """Feature construction, harmonization, missingness, encoding (comment 7)."""
     M = pd.read_csv(os.path.join(RES, "provenance_missingness.csv"))
     E = pd.read_csv(os.path.join(RES, "provenance_encoding.csv"))
     D = pd.read_csv(os.path.join(RES, "provenance_models.csv"))
@@ -199,7 +228,9 @@ def load_provenance():
         out["sel"] = {r.classifier: r for _, r in S.iterrows()}
     return out
 
+
 def load_encoding_experiment():
+    """Value-label review of the flagged columns and the one-hot experiment."""
     X = pd.read_csv(os.path.join(RES, "encoding_experiment.csv"))
     lab = X[X.analysis == "E1_label_review"]
     nominal = lab[lab.verdict.str.contains("unordered|unlabelled", na=False)]
@@ -209,14 +240,18 @@ def load_encoding_experiment():
                 n_flagged=int(len(lab)), n_nominal=int(len(nominal)),
                 nominal_features=list(nominal.feature))
 
+
 def ci(row, metric="AUROC", d=3):
     return (f"{row[metric]:.{d}f} (95 % CI {row[metric + '_lo']:.{d}f}-"
             f"{row[metric + '_hi']:.{d}f})")
 
+
 def num(row, metric, d=3):
     return f"{row[metric]:.{d}f}"
 
+
 def load_comment8():
+    """Sample size, fold composition, search spaces, learning curves, no SMOTE+ENN."""
     import pickle
     S = pd.read_csv(os.path.join(RES, "sample_size.csv"))
     FC = pd.read_csv(os.path.join(RES, "fold_composition.csv"))
@@ -247,7 +282,9 @@ def load_comment8():
     out["frozen_brier"] = {c: float(np.mean((tp[c].values - yt) ** 2)) for c in CLFS}
     return out
 
+
 def load_transition():
+    """Per-transition uncertainty, cohort x transition, trajectory ablation."""
     R = pd.read_csv(os.path.join(RES, "transition_uncertainty.csv"))
 
     def auc(tag, score="XGBoost", **flt):
@@ -274,7 +311,9 @@ def load_transition():
     traj = {r.stratum: r for _, r in R[R.analysis == "T5_trajectory_values"].iterrows()}
     return dict(R=R, auc=auc, diff=diff, wald=wald, counts=counts, abl=abl, traj=traj)
 
+
 def load_subgroups():
+    """Subgroup discrimination, threshold metrics and calibration (comment 10)."""
     S = pd.read_csv(os.path.join(RES, "subgroup_fairness.csv"))
     row = {(r.analysis, r.group, r.level): r
            for _, r in S[~S.analysis.str.endswith("_diff")].iterrows()}
@@ -282,7 +321,9 @@ def load_subgroups():
             for _, r in S[S.analysis.str.endswith("_diff")].iterrows()}
     return dict(S=S, row=row, diff=diff)
 
+
 def load_flow():
+    """Participant flow in four units (comment 11); panel 'all' is summed if absent."""
     F = pd.read_csv(os.path.join(RES, "flow_audit.csv"))
 
     def n(step, unit, panel="all"):
@@ -292,39 +333,53 @@ def load_flow():
         return int(s[s.panel == panel].n.iloc[0])
     return dict(F=F, n=n)
 
+
+# --------------------------------------------------------------------------- #
+# Minor comment 9 - corrected construct labels.
+# The analysis files keep the internal group names of the submitted grouping code;
+# these are the names of what the items actually measure, read from the item labels
+# of the KCYPS 2018 questionnaire files. Use lab() for anything a reader sees.
+# --------------------------------------------------------------------------- #
 LABEL = {
-    "Self-esteem": "Life satisfaction",
-    "Depression": "Subjective happiness",
-    "Social anxiety": "Self-esteem",
-    "Psychological well-being": "Emotional and behavioral problems",
-    "Peer relationship": "Cooperation",
-    "Self-control": "Creative personality",
-    "Aggression": "Grit",
-    "Smartphone use": "Academic engagement and achievement",
-    "Device access": "Smartphone use by purpose",
-    "School engagement": "School life and relationships",
-    "Family relationship": "Perceived parenting",
-    "Parental mediation": "Caregiver smartphone use and dependence",
-    "Parenting stress": "Caregiver psychological traits",
-    "Parent-reported family": "Caregiver-reported family and child",
-    "Parent education involvement": "Private tutoring",
-    "Parent school involvement": "Parental educational attainment",
-    "Parent work hours": "Parental work hours",
-    "Parent health": "Health (caregiver report)",
-    "Father age": "Adolescent birth year (household roster)",
-    "Father info": "Household members' birth dates",
-    "Mother info": "Adolescent birth date (caregiver report)",
-    "Daily smartphone use": "SAPS adaptive-function disturbance",
+    "Self-esteem": "Life satisfaction",                       # YPSY1, 5 items
+    "Depression": "Subjective happiness",                     # YPSY2, 4 items
+    "Social anxiety": "Self-esteem",                          # YPSY3, 10 items
+    "Psychological well-being": "Emotional and behavioral problems",  # YPSY4, 36
+    "Peer relationship": "Cooperation",                       # YPSY5, 14 items
+    "Self-control": "Creative personality",                   # YPSY6, 31 items
+    "Aggression": "Grit",                                     # YPSY7, 8 items
+    "Smartphone use": "Academic engagement and achievement",  # YINT, 34 items
+    "Device access": "Smartphone use by purpose",             # YMDA, 13 items
+    "School engagement": "School life and relationships",     # YEDU, 28 items
+    "Family relationship": "Perceived parenting",             # YFAM, 28 items
+    "Parental mediation": "Caregiver smartphone use and dependence",  # P_PMDA, 28
+    "Parenting stress": "Caregiver psychological traits",     # P_PPSY, 58 items
+    "Parent-reported family": "Caregiver-reported family and child",  # P_PFAM
+    "Parent education involvement": "Private tutoring",       # P_PEDU, 4 items
+    "Parent school involvement": "Parental educational attainment",  # P_PSCHOOL
+    "Parent work hours": "Parental work hours",               # P_PWORK
+    "Parent health": "Health (caregiver report)",             # P_PPHY
+    "Father age": "Adolescent birth year (household roster)",  # P_PFBRTA1
+    "Father info": "Household members' birth dates",          # P_PFBRT*
+    "Mother info": "Adolescent birth date (caregiver report)",  # P_PYBRT*
+    "Daily smartphone use": "SAPS adaptive-function disturbance",  # SP_DAILY
 }
 
+
 def lab(name):
+    """Reader-facing name of an internal group label."""
     return LABEL.get(name, name)
 
+
+# Revised title (minor comment 1).
 TITLE = ("Development and internal validation of an explainable machine-learning model "
          "to predict next-wave high-risk smartphone overdependence in adolescents: a "
          "longitudinal prediction-modeling study using the Korean Children and Youth "
          "Panel Survey 2018")
 
+
+# English renderings of the item labels cited in the text and tables (Reviewer 2,
+# comment 3); translated from the KCYPS 2018 questionnaire item labels.
 ITEM_EN = {
     "P_PMDA1C12": "Tried to cut down smartphone time but failed",
     "P_PMDA1C04": "Could not concentrate on current work because of smartphone use",

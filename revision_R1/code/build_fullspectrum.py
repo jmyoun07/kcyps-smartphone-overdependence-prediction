@@ -1,3 +1,17 @@
+"""Reviewer 1, comment 1 — rebuild the analytic file WITHOUT dropping the
+potential-risk band, and record the full outcome distribution before exclusion.
+
+Reuses the verified builder in 02_code/build_transitions.py so the feature
+construction is bit-identical to the submitted analysis; the only change is
+that the potential-risk rows are kept and three outcome encodings are stored:
+
+    y_bin3   high-risk (SP_SUM_t1 >= 45) vs. everything else   [general+potential = 0]
+    y_ord    0 general / 1 potential / 2 high-risk
+    sp_t1    continuous outcome-wave SAPS 15-item sum (15-60)
+
+Writes revision_R1/results/transitions_fullspectrum.pkl and
+revision_R1/results/outcome_distribution_before_exclusion.csv
+"""
 import os, sys
 import numpy as np
 import pandas as pd
@@ -11,6 +25,7 @@ import build_transitions as bt
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "results")
 os.makedirs(OUT, exist_ok=True)
 
+
 def main():
     frozen, youth_cols, parent_cols, derived = bt.feature_lists()
     print(f"features: {len(youth_cols)} youth + {len(parent_cols)} parent "
@@ -22,6 +37,7 @@ def main():
     print(f"potential-risk (submitted excl): {int(potential.sum()):,}")
     print(f"submitted analytic file      : {len(A):,}  (high-risk {int(A['y'].sum()):,})")
 
+    # ---- full spectrum: every transition with a non-missing outcome SAPS ----
     F = T[~missing].copy()
     high = F["_sum_t1"] >= 45
     pot = (~high) & ((F["_sum_t1"] >= 42) | (F["_daily_t1"] >= 14))
@@ -33,6 +49,7 @@ def main():
     print(f"\nfull-spectrum file           : {len(F):,} transitions, "
           f"{F['ID'].nunique():,} adolescents")
 
+    # ---- outcome distribution before exclusion ----
     lab = {0: "General use", 1: "Potential risk", 2: "High risk"}
     rows = []
     for t in ["G7->G8", "G8->G9", "G9->G10"]:
@@ -51,6 +68,7 @@ def main():
     for _, r in D.iterrows():
         print(f"  {r.stratum:<16}{r.outcome:<16}{r.n:>7,} / {r.denom:>7,}  {r.pct:>6.2f}%")
 
+    # ---- sanity check: restricting the full-spectrum file must return the frozen file ----
     R = F[F["y_ord"] != 1].copy()
     key = ["ID", "TRANSITION", "COHORT_SRC_e4"]
     def norm(d):
@@ -74,6 +92,7 @@ def main():
     out = os.path.join(OUT, "transitions_fullspectrum.pkl")
     F.to_pickle(out)
     print(f"\nwritten: {out}")
+
 
 if __name__ == "__main__":
     main()

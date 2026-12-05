@@ -1,3 +1,20 @@
+"""Reviewer 1, comment 7 - what "feature selection occurred implicitly" actually means.
+
+Section 2.2 of the submitted manuscript attributed implicit feature selection to the
+regularization of the tree ensembles and to the elastic-net mixing of the linear
+baseline. That is accurate only for the elastic net, and this script quantifies what
+each family actually does on these data:
+
+  * elastic-net logistic regression: how many of the 455 coefficients are exactly zero,
+    which is genuine selection;
+  * Random Forest and Extra Trees: how many of the 455 features are used in at least
+    one split, which shows that nothing is discarded; max_features subsamples the
+    candidates at each split, which spreads usage rather than restricting it;
+  * gradient-boosting families: how many features receive any split gain, since
+    depth, gamma and shrinkage can leave features entirely unused.
+
+Writes revision_R1/results/provenance_selection.csv.
+"""
 import io
 import os
 import sys
@@ -77,6 +94,7 @@ print("WHAT EACH CLASSIFIER FAMILY ACTUALLY DOES WITH 455 FEATURES")
 print("=" * 78)
 rows = []
 
+
 def run(name, clf, linear=False):
     steps = [("imp", SimpleImputer(strategy="median"))]
     if linear:
@@ -109,6 +127,7 @@ def run(name, clf, linear=False):
     rows.append(rec)
     print(f"  {name:<32} uses {rec['n_used']:>3} of {len(feat)} features "
           f"({rec['pct_used']:5.1f} %)   {rec['mechanism']}")
+
 
 run("Elastic-net Logistic Regression",
     LogisticRegression(penalty="elasticnet", solver="saga", max_iter=3000,

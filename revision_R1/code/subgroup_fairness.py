@@ -1,3 +1,31 @@
+"""Reviewer 1, comment 10 - subgroup discrimination and calibration.
+
+The groups are the ones the submitted manuscript itself named as requiring a fairness
+assessment (sex, grade, socioeconomic status and family structure), plus cohort, which
+the reviewer added. Definitions were fixed before any subgroup result was computed:
+
+  sex                 YGENDER 1 = male, 2 = female
+  cohort              m1 (outcome years 2019-2021) or e4 (2022-2024)
+  household income    monthly household income, response codes 1-6 (< 5 million KRW),
+                      7-9 (5 to < 8 million) and 10-12 (8 million or more)
+  subjective economic status   caregiver rating 1-2 (lowest, low), 3 (middle),
+                      4-5 (high, highest)
+  family structure    both father and mother listed among the household members, or not
+  grade transition    reported in full under comment 9 and repeated here for completeness
+
+  S1  Held-out set (frozen predictions of the primary model): n, events, AUROC,
+      PR-AUC, sensitivity, specificity and PPV at the frozen threshold of 0.30, each
+      with an adolescent-level cluster-bootstrap CI, and the between-group difference in
+      AUROC and in sensitivity with a CI from the same resamples. Calibration by group
+      uses the predictions after Platt recalibration fitted on development out-of-fold
+      predictions (Section 3.6): observed-to-expected ratio and calibration slope.
+  S2  Development set, 5-fold out-of-fold predictions (about four times the events):
+      the same discrimination and threshold metrics, and the observed-to-expected ratio
+      after a single Platt recalibration fitted on all out-of-fold predictions, so that
+      any group-specific departure is miscalibration relative to the pooled model.
+
+Writes revision_R1/results/subgroup_fairness.csv (once, at the end).
+"""
 import io
 import os
 import sys
@@ -36,15 +64,18 @@ assert (TP["ID"].astype("int64").values == ids[te]).all()
 OOF = np.load(os.path.join(RES, "oof_dev_xgboost.npy"))
 LOC = np.load(os.path.join(RES, "local_test_xgboost.npy"))
 
+
 def logit(p):
     p = np.clip(p, EPS, 1 - EPS)
     return np.log(p / (1 - p))
+
 
 platt = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000)
 platt.fit(logit(OOF).reshape(-1, 1), y[dev])
 REC_TE = platt.predict_proba(logit(LOC).reshape(-1, 1))[:, 1]
 REC_DEV = platt.predict_proba(logit(OOF).reshape(-1, 1))[:, 1]
 
+# ---- group definitions ----
 sex = pd.Series(df["YGENDER"].values).map({1.0: "Male", 2.0: "Female"}).fillna("")
 sex = np.asarray(sex, dtype=str)
 coh = np.where(df["COHORT_SRC_e4"].astype(int).values == 1, "e4", "m1")
@@ -70,6 +101,7 @@ GROUPS = [("Sex", sex, ["Male", "Female"]),
           ("Family structure", fam, ["Two-parent household", "Other household"]),
           ("Grade transition", trn, ["G7 to G8", "G8 to G9", "G9 to G10"])]
 
+
 def fast_auc(yt, s):
     pos = yt == 1
     n1, n0 = pos.sum(), (~pos).sum()
@@ -77,6 +109,7 @@ def fast_auc(yt, s):
         return np.nan
     r = rankdata(s)
     return (r[pos].sum() - n1 * (n1 + 1) / 2) / (n1 * n0)
+
 
 def ap(yt, s):
     if yt.sum() == 0:
@@ -86,6 +119,7 @@ def ap(yt, s):
     tp = np.cumsum(yy)
     prec = tp / np.arange(1, len(yy) + 1)
     return float((prec * yy).sum() / yy.sum())
+
 
 def thr_metrics(yt, s):
     pr = s >= THR
@@ -98,6 +132,7 @@ def thr_metrics(yt, s):
                 PPV=tp / (tp + fp) if tp + fp else np.nan,
                 flagged=100 * (tp + fp) / len(yt))
 
+
 def cal_slope(yt, p):
     if yt.sum() < 2:
         return np.nan
@@ -105,10 +140,12 @@ def cal_slope(yt, p):
     m.fit(logit(p).reshape(-1, 1), yt)
     return float(m.coef_[0][0])
 
+
 def all_metrics(yt, s, rec):
     d = dict(AUROC=fast_auc(yt, s), PR_AUC=ap(yt, s), **thr_metrics(yt, s),
              OE=yt.sum() / rec.sum(), mean_pred=rec.mean(), observed=yt.mean())
     return d
+
 
 def groups_of(gid):
     out = {}
@@ -116,7 +153,9 @@ def groups_of(gid):
         out.setdefault(g, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
 
+
 rows = []
+
 
 def run(part, idx, score, rec):
     yv, gid = y[idx], ids[idx]
@@ -135,6 +174,7 @@ def run(part, idx, score, rec):
             for lv in levels:
                 m = gr == lv
                 if yr[m].sum() == 0:
+                    # keep the resamples aligned across levels for paired differences
                     for k in bs[lv]:
                         bs[lv][k].append(np.nan)
                     continue
@@ -156,6 +196,7 @@ def run(part, idx, score, rec):
                   f"{pt[lv]['sensitivity']:.3f}  PPV {pt[lv]['PPV']:.3f}  O/E "
                   f"{pt[lv]['OE']:.2f} ({rec_['OE_lo']:.2f}-{rec_['OE_hi']:.2f})  "
                   f"slope {slope[lv]:.2f}")
+        # differences against the first level, on the same resamples
         ref = levels[0]
         for lv in levels[1:]:
             for k in ("AUROC", "sensitivity", "OE"):
@@ -173,9 +214,11 @@ def run(part, idx, score, rec):
                           f"({rows[-1]['lo']:+.3f} to {rows[-1]['hi']:+.3f}), "
                           f"p {rows[-1]['p']:.2f}")
 
+
 print("=" * 78)
 print("S1  HELD-OUT SET (frozen predictions; calibration after Platt recalibration)")
 print("=" * 78)
+# the frozen predictions rank; the recalibrated refit provides probabilities
 run("held-out", te, TP["XGBoost"].values, REC_TE)
 print("\n" + "=" * 78)
 print("S2  DEVELOPMENT SET, 5-FOLD OUT-OF-FOLD")

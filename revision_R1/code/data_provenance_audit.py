@@ -1,3 +1,35 @@
+"""Reviewer 1, comment 7 - feature construction, harmonization, missing data.
+
+Five parts.
+
+  D1  Availability. Whether every modelled column exists at every grade in both
+      panels is checked directly against the raw .sav variable lists, which settles
+      the harmonization question: if the same KCYPS item code carries the same content
+      at each wave, no recoding was needed, and if a code were absent at some wave the
+      build could not have run.
+
+  D2  Missingness by feature, by cohort, and by grade transition, with the features
+      most affected named, and a check for structural missingness, meaning a feature
+      absent by design in one cohort or one wave.
+
+  D3  The reviewer's specific concern: whether median imputation lets cohort or wave
+      patterns drive prediction. Tested by fitting the model on the binary missingness
+      indicators alone, with no measured values at all. If those indicators predict the
+      outcome, missingness carries signal that imputation would smuggle in; if they
+      predict cohort or transition well but not the outcome, the pattern is a design
+      artefact that does not reach the target.
+
+  D4  Encoding. Every column is classified as binary, ordinal-like, count-like or
+      nominal by its observed value set, and the nominal ones matter because the
+      pipeline passes integer codes straight to the classifiers, which imposes an order
+      that nominal codes do not have.
+
+  D5  Item-level columns against validated scale scores. A scale-score model is built
+      by averaging the items of each battery, giving one column per scale, and compared
+      with the 455-column model on the same split.
+
+Writes revision_R1/results/provenance_*.csv.
+"""
 import io
 import os
 import sys
@@ -115,6 +147,7 @@ try:
 except ImportError:
     print("  pyreadstat unavailable; availability check skipped")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("D2  MISSINGNESS BY FEATURE, COHORT, AND GRADE TRANSITION")
 print("=" * 78)
@@ -145,12 +178,14 @@ for _, r in prof.sort_values("missing_overall", ascending=False).head(10).iterro
           f"{100 * r.missing_m1:5.1f} %  e4 {100 * r.missing_e4:5.1f} %  "
           f"between-wave range {100 * r.wave_range:4.1f}")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("D3  DOES MISSINGNESS ITSELF CARRY SIGNAL?")
 print("=" * 78)
 gss = GroupShuffleSplit(n_splits=1, test_size=0.20, random_state=SEED)
 dev, te = next(gss.split(df[feat].values, y, groups=ids))
 Mi = M.astype(float).values
+
 
 def fit_auc(X, target, dv=dev, tv=te):
     pipe = ImbPipeline([("imp", SimpleImputer(strategy="median")),
@@ -163,6 +198,7 @@ def fit_auc(X, target, dv=dev, tv=te):
     p = pipe.predict_proba(X[tv])[:, 1]
     return roc_auc_score(target[tv], p), average_precision_score(target[tv], p)
 
+
 a_y, p_y = fit_auc(Mi, y)
 print(f"outcome from missingness indicators alone      AUROC {a_y:.3f}  PR-AUC {p_y:.3f}")
 a_c, _ = fit_auc(Mi, (coh == "e4").astype(int))
@@ -173,6 +209,7 @@ res3 = [dict(analysis="D3_missingness_signal", target="outcome", AUROC=a_y, PR_A
         dict(analysis="D3_missingness_signal", target="cohort", AUROC=a_c),
         dict(analysis="D3_missingness_signal", target="G7-to-G8 transition", AUROC=a_w)]
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("D4  ENCODING OF EVERY MODELLED COLUMN")
 print("=" * 78)
@@ -202,6 +239,7 @@ print(f"  of which flagged as probably nominal rather than ordinal: "
 print("  all columns were passed to the classifiers as numeric codes; no one-hot "
        "encoding was applied")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("D5  ITEM-LEVEL COLUMNS AGAINST VALIDATED SCALE SCORES")
 print("=" * 78)
@@ -228,6 +266,7 @@ _DOM = [("YPSY1", "Self-esteem"), ("YPSY2", "Depression"), ("YPSY3", "Social anx
         ("P_PYBRT", "Mother info"), ("P_PHOM", "Household structure"),
         ("P_PINC", "Household income")]
 
+
 def grp(c):
     if c in FEATURE_LABELS:
         return FEATURE_LABELS[c]
@@ -235,6 +274,7 @@ def grp(c):
         if c.startswith(pre):
             return lab
     return None
+
 
 gc = defaultdict(list)
 for c in feat:

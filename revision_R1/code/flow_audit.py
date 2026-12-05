@@ -1,3 +1,17 @@
+"""Reviewer 1, comment 11 - participant flow counted in four units at every step.
+
+Every KCYPS 2018 wave file lists every enrolled adolescent, with blank rows for
+adolescents who did not take part in that wave, so a "wave record" is a slot
+(adolescent x wave) whether or not it holds data. The flow is therefore reported in
+four units - adolescents, wave records, candidate pairs and final transitions - and
+wave records are split into slots and records with a completed SAPS, using the youth
+participation flag (SURVEY1, available from wave 2) to separate non-participation
+from item non-response. The SAPS scoring and banding rules are those of
+pipeline/02_code/build_transitions.py, and the script asserts that it reproduces
+the frozen counts (15,591 / 1,961 / 13,630 / 2,658 / 10,972 / 4,634).
+
+Writes revision_R1/results/flow_audit.csv.
+"""
 import io
 import os
 import sys
@@ -25,6 +39,7 @@ PANELS = {"m1": ({7: 1, 8: 2, 9: 3, 10: 4}, [5, 6, 7]),
 SPECIAL = {("e4", 3): "KCYPS2018e4Yw3_0907.sav", ("e4", 7): "KCYPS2018e4Yw7_0907.sav"}
 REVERSE = [5, 10, 15]
 
+
 def read_wave(panel, w):
     f = SPECIAL.get((panel, w), f"KCYPS2018{panel}Yw{w}.sav")
     path = os.path.join(RAW, f"KCYPS2018{panel}[SPSS]", f)
@@ -43,10 +58,13 @@ def read_wave(panel, w):
     out["participated"] = (d[part] == 1) if part in d else out["sum"].notna()
     return out
 
+
 rows = []
+
 
 def add(step, unit, panel, n, note=""):
     rows.append(dict(step=step, unit=unit, panel=panel, n=int(n), note=note))
+
 
 waves, pairs = {}, []
 for panel, (gmap, outside) in PANELS.items():
@@ -127,6 +145,7 @@ for panel in ("m1", "e4", "all"):
         add("9 primary analytic file", f"transitions {t}", panel,
             int((an.transition == t).sum()))
 
+# ---- reproduce the frozen file and its split ----
 A = _paths.load_transitions()
 an = T[T.stage == "analytic"]
 key = lambda d: set(zip(d["ID"].astype("int64"), d["TRANSITION" if "TRANSITION" in d

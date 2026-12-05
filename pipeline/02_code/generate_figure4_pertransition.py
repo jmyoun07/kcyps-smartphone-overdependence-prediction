@@ -1,3 +1,9 @@
+"""Generate Figure 4 (per-grade-transition AUROC) as a polished line plot
+with shaded 95% confidence-interval bands, replacing the original bar
+chart that the study team felt was too utilitarian.
+"""
+
+# --- pipeline bundle: paths resolved relative to this folder ---
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths
@@ -10,18 +16,24 @@ FIG_DIR = _paths.RERUN_FIGS
 OUT_PNG = os.path.join(FIG_DIR, "Figure4_PerTransitionAUROC.png")
 OUT_PDF = os.path.join(FIG_DIR, "Figure4_PerTransitionAUROC.pdf")
 
+# ---------------------------------------------------------------------------
+# Load and tidy
+# ---------------------------------------------------------------------------
 df = pd.read_csv(_paths.TRANSITION_PERF)
-df = df[df["Model"] != "LogRegEN"].copy()
+df = df[df["Model"] != "LogRegEN"].copy()        # baseline omitted
 TRANSITION_ORDER = ["G7->G8", "G8->G9", "G9->G10"]
 TRANSITION_LABELS = ["G7→G8", "G8→G9", "G9→G10"]
 MODEL_ORDER = ["XGBoost", "LightGBM", "CatBoost", "RandomForest", "ExtraTrees"]
 
+# ---------------------------------------------------------------------------
+# Plot — single panel, 5 model lines, shaded 95% CI bands
+# ---------------------------------------------------------------------------
 COLORS = {
-    "XGBoost":      "#D62728",
-    "LightGBM":     "#1F77B4",
-    "CatBoost":     "#2CA02C",
-    "RandomForest": "#FF7F0E",
-    "ExtraTrees":   "#9467BD",
+    "XGBoost":      "#D62728",   # red
+    "LightGBM":     "#1F77B4",   # blue
+    "CatBoost":     "#2CA02C",   # green
+    "RandomForest": "#FF7F0E",   # orange
+    "ExtraTrees":   "#9467BD",   # purple
 }
 MARKERS = {
     "XGBoost":      "o",
@@ -48,8 +60,10 @@ for model in MODEL_ORDER:
     hi = sub["AUC_hi"].values
     color = COLORS[model]
 
+    # Shaded 95% CI band
     ax.fill_between(x_pos, lo, hi, color=color, alpha=0.10, linewidth=0)
 
+    # Connecting line + markers
     ax.plot(x_pos, auc, "-", color=color, linewidth=2.0, alpha=0.9, zorder=3)
     ax.plot(
         x_pos, auc,
@@ -59,6 +73,7 @@ for model in MODEL_ORDER:
         label=NICE_NAME[model], zorder=4,
     )
 
+# Axes cosmetics
 ax.set_xticks(x_pos)
 ax.set_xticklabels(TRANSITION_LABELS, fontsize=11)
 ax.set_xlabel("Grade transition", fontsize=12, labelpad=8)
@@ -67,15 +82,18 @@ ax.set_ylim(0.65, 0.95)
 ax.set_yticks([0.70, 0.75, 0.80, 0.85, 0.90, 0.95])
 ax.tick_params(axis="both", which="major", labelsize=10, length=4, width=0.8)
 
+# Light reference lines
 for y in [0.70, 0.75, 0.80, 0.85, 0.90]:
     ax.axhline(y, color="0.92", linewidth=0.6, zorder=0)
 
+# Despine
 for spine in ("top", "right"):
     ax.spines[spine].set_visible(False)
 for spine in ("left", "bottom"):
     ax.spines[spine].set_color("0.4")
     ax.spines[spine].set_linewidth(0.8)
 
+# Legend — outside, right
 leg = ax.legend(
     loc="center left", bbox_to_anchor=(1.01, 0.5),
     frameon=False, fontsize=10, handletextpad=0.4,

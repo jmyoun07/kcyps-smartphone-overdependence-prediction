@@ -1,3 +1,22 @@
+"""Reviewer 1, comment 8 - learning curves and a sensitivity analysis without SMOTE+ENN.
+
+  L1  Learning curves. The development set is subsampled by adolescent at fractions
+      from 10 % to 100 % (three draws per fraction), the model is refitted on each
+      subsample, and the untouched held-out set is scored. Two representations are
+      traced: the primary 455-column XGBoost with its tuned hyperparameters, and the
+      42-column scale-score model with the neutral configuration. A curve that is
+      still rising at 100 % indicates the model is data-limited.
+
+  N1  No resampling. All six classifiers are refitted with the frozen hyperparameters
+      but without the SMOTE+ENN step, the F1-optimal threshold is re-derived from
+      5-fold out-of-fold predictions on the development set, and the held-out set is
+      scored once. Discrimination, calibration, the Brier score and every
+      threshold-dependent metric are reported with adolescent-level cluster-bootstrap
+      CIs, together with paired differences against the frozen predictions of the
+      pipeline that did resample.
+
+Writes revision_R1/results/learning_curve.csv and nosmote_results.csv.
+"""
 import io
 import os
 import sys
@@ -86,6 +105,7 @@ dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20,
 TP = pd.read_csv(_paths.TEST_PREDICTIONS)
 assert (TP["ID"].astype("int64").values == ids[te]).all()
 
+# scale-score matrix, same grouping rule as data_provenance_audit.py
 _DOM = [("YPSY1", "Self-esteem"), ("YPSY2", "Depression"), ("YPSY3", "Social anxiety"),
         ("YPSY4", "Psychological well-being"), ("YPSY5", "Peer relationship"),
         ("YPSY6", "Self-control"), ("YPSY7", "Aggression"), ("YINT", "Smartphone use"),
@@ -102,6 +122,8 @@ _DOM = [("YPSY1", "Self-esteem"), ("YPSY2", "Depression"), ("YPSY3", "Social anx
 SINGLE = ["SP_MEAN", "SP_SUM", "SP_TOLERANCE", "SP_WITHDRAWAL", "SP_VIRTUAL", "SP_DAILY",
           "SP_SUM_BASELINE", "SP_SUM_DELTA", "SP_SUM_SLOPE", "PREV_HIGH_RISK", "WAVE_IDX",
           "COHORT_SRC_e4", "YGENDER", "YTWIN", "P_PFBRTA1", "P_PHOMPOP"]
+# P_PINCOME is averaged with P_PINCOME1 into "Household income", exactly as in the
+# scale-score model of data_provenance_audit.py (D5), giving the same 42 columns.
 gc = defaultdict(list)
 for c in feat:
     if c in SINGLE:
@@ -122,6 +144,7 @@ for i, k in enumerate(ids[te]):
 G = {k: np.asarray(v) for k, v in G.items()}
 KEYS = np.array(list(G.keys()))
 
+
 def resample_pipe(clf, linear=False, resample=True):
     steps = [("imp", SimpleImputer(strategy="median"))]
     if linear:
@@ -130,6 +153,7 @@ def resample_pipe(clf, linear=False, resample=True):
         steps.append(("smote_enn", SMOTEENN(random_state=SEED)))
     steps.append(("clf", clf))
     return ImbPipeline(steps) if resample else SkPipeline(steps)
+
 
 def make(name):
     p = BEST[name]
@@ -148,6 +172,8 @@ def make(name):
     return LogisticRegression(penalty="elasticnet", solver="saga", max_iter=3000,
                               random_state=SEED, n_jobs=-1, **p), True
 
+
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("L1  LEARNING CURVES (held-out set fixed; development subsampled by adolescent)")
 print("=" * 78)
@@ -192,13 +218,16 @@ for frac in FRACS:
 if SCALE_ONLY:
     sys.exit(0)
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("N1  ALL SIX CLASSIFIERS WITHOUT SMOTE+ENN")
 print("=" * 78)
 
+
 def logit(p):
     p = np.clip(p, EPS, 1 - EPS)
     return np.log(p / (1 - p))
+
 
 def metrics(yt, yp, thr):
     pred = (yp >= thr).astype(int)
@@ -213,6 +242,7 @@ def metrics(yt, yp, thr):
                 F1=f1_score(yt, pred, zero_division=0),
                 accuracy=accuracy_score(yt, pred), Brier=brier_score_loss(yt, yp))
 
+
 def cal(yt, yp):
     lp = logit(yp)
     sl = LogisticRegression(penalty=None, solver="lbfgs", max_iter=1000)
@@ -225,6 +255,7 @@ def cal(yt, yp):
         else:
             hi = mid
     return float(sl.coef_[0][0]), (lo + hi) / 2
+
 
 yt = y[te]
 nrows = []

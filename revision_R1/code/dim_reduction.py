@@ -1,3 +1,28 @@
+"""Reviewer 2, comment 3 - dimensionality, feature selection, and items within scales.
+
+  D1  Aggressive feature selection, nested so that no held-out information enters it.
+      Inside every development training fold the primary configuration is fitted on
+      all 455 columns, the columns are ranked by gain importance, and the model is
+      refitted on the top k (k = 10, 20, 30, 50, 100, 200) and scored on the validation
+      fold; the same is then done once on the whole development set and scored on the
+      held-out set. Events per candidate column are reported for each k.
+  D2  Dimensionality reduction: principal components of the standardized, imputed
+      columns, fitted inside each training fold, retaining 80% and 95% of the
+      variance, followed by the primary classifier.
+  D3  Items within scales: item-level SHAP values of a refit of the primary model on
+      the 1,000-record held-out subset used for the figures, summarized per group as
+      the share of the group's summed SHAP carried by its top item and top three
+      items and the number of items that carry 80% of it; the leading items of each
+      group are listed with their item labels. The frozen top-25 item list of the
+      submitted run is compared with the refit.
+
+All fits use the frozen XGBoost hyperparameters and SMOTE+ENN inside the pipeline;
+the hyperparameters were not re-tuned for the reduced inputs, which is conservative.
+The held-out comparator for D1 and D2 is the full-column refit under the same software
+(local_test_xgboost.npy), so differences are paired and version-matched.
+
+Writes revision_R1/results/dim_reduction.csv and item_shap.csv (once, at the end).
+"""
 import io
 import json
 import os
@@ -85,9 +110,11 @@ LOC = np.load(os.path.join(RES, "local_test_xgboost.npy"))
 OOF = np.load(os.path.join(RES, "oof_dev_xgboost.npy"))
 rows, irows = [], []
 
+
 def clf():
     return xgb.XGBClassifier(**BEST["XGBoost"], random_state=SEED, eval_metric="auc",
                              tree_method="hist", n_jobs=-1, verbosity=0)
+
 
 def pipe(pca=None):
     steps = [("imp", SimpleImputer(strategy="median"))]
@@ -98,10 +125,12 @@ def pipe(pca=None):
     steps += [("smote_enn", SMOTEENN(random_state=SEED)), ("clf", clf())]
     return ImbPipeline(steps)
 
+
 def fauc(yy, s):
     pos = yy == 1
     r = rankdata(s)
     return (r[pos].sum() - pos.sum() * (pos.sum() + 1) / 2) / (pos.sum() * (~pos).sum())
+
 
 def rank_cols(Xtr, ytr):
     p = pipe()
@@ -112,6 +141,8 @@ def rank_cols(Xtr, ytr):
         imp[int(k[1:])] = v
     return np.argsort(-imp)
 
+
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("D1/D2  NESTED FEATURE SELECTION AND PCA, DEVELOPMENT OUT-OF-FOLD")
 print("=" * 78)
@@ -194,6 +225,7 @@ for k, s in held.items():
 top_cols = [feat[i] for i in order[:30]]
 rows.append(dict(analysis="D_top30_columns", variant=";".join(top_cols)))
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("D3  ITEMS WITHIN SCALES")
 print("=" * 78)
@@ -222,10 +254,12 @@ _, my = pyreadstat.read_sav(os.path.join(BUNDLE, "01_data", "raw", "KCYPS2018m1[
 _, mp = pyreadstat.read_sav(os.path.join(BUNDLE, "01_data", "raw", "KCYPS2018m1[SPSS]",
                                          "KCYPS2018m1Pw1.sav"), metadataonly=True)
 
+
 def label(c):
     k = (c[2:] if c.startswith("P_") else c) + "w1"
     m = mp if c.startswith("P_") else my
     return m.column_names_to_labels.get(k, "(derived)")
+
 
 groups = defaultdict(list)
 for c in feat:

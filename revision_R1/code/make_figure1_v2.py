@@ -1,3 +1,13 @@
+"""Figure 1, revised (Reviewer 1, comment 11).
+
+The flow is reported in four units at every step - adolescents, wave records,
+candidate (t, t+1) pairs and transitions - with every number read from
+results/flow_audit.csv, which reproduces the frozen analytic file exactly. The colour
+scheme follows the submitted figure (grey sources, blue main flow, red exclusions,
+green partitions).
+
+Writes revision_R1/figures/Figure1_Flow_v2.png.
+"""
 import os
 import sys
 
@@ -14,14 +24,17 @@ OUT = os.path.join(REV, "figures", "Figure1_Flow_v2.png")
 
 F = pd.read_csv(os.path.join(RES, "flow_audit.csv"))
 
+
 def n(step, unit, panel="all"):
     s = F[F.step.str.startswith(step) & (F.unit == unit)]
     if panel == "all" and "all" not in set(s.panel):
         return int(s.n.sum())
     return int(s[s.panel == panel].n.iloc[0])
 
+
 def f(x):
     return f"{x:,}"
+
 
 enr = {p: n("1 ", "adolescents", p) for p in ("m1", "e4")}
 slots = {p: n("2 ", "wave records (slots)", p) for p in ("m1", "e4")}
@@ -46,7 +59,7 @@ dev = {u: n("10 development", u) for u in ("transitions", "adolescents",
                                              "high-risk transitions")}
 tst = {u: n("10 held-out", u) for u in ("transitions", "adolescents",
                                           "high-risk transitions")}
-hi_fs = hr
+hi_fs = hr  # high-risk outcomes are identical in the full-spectrum and primary files
 gen_fs = fs - pr - hi_fs
 assert cp == 3 * cp_a and sum(slots.values()) == 7 * cp_a
 assert fs == cp - mo and an == fs - pr
@@ -60,6 +73,7 @@ ax.set_xlim(0, 110)
 ax.set_ylim(0, 152)
 ax.axis("off")
 
+
 def box(xc, yc, w, h, lines, kind, bold_first=True, fs=9.6):
     fc, ec = STY[kind]
     ax.add_patch(FancyBboxPatch((xc - w / 2, yc - h / 2), w, h,
@@ -72,12 +86,15 @@ def box(xc, yc, w, h, lines, kind, bold_first=True, fs=9.6):
                 family=FONT, zorder=3,
                 fontweight="bold" if (i == 0 and bold_first) else "normal")
 
+
 def arrow(x1, y1, x2, y2):
     ax.add_patch(FancyArrowPatch((x1, y1), (x2, y2), arrowstyle="-|>",
                                  mutation_scale=16, lw=1.8, color="#5A5A7A", zorder=1))
 
+
 XM, XE, WM, WE = 38, 91, 58, 36
 
+# row 1: the two panels
 box(18.5, 145, 36, 11.5, [
     "KCYPS 2018 m1 panel",
     "(middle-school Grade-1 cohort, from 2018)",
@@ -94,6 +111,7 @@ ax.plot([18.5, 18.5, 57.5, 57.5], [139.0, 136.8, 136.8, 139.0], color="#5A5A7A",
         zorder=1)
 arrow(XM, 136.8, XM, 133.4)
 
+# row 2: pooled and grade-harmonized
 box(XM, 127.5, WM, 11, [
     "Pooled panels, grade-harmonized to G7–G10",
     f"Adolescents: {f(cp_a)}",
@@ -108,6 +126,7 @@ box(XE, 127.5, WE, 11, [
 arrow(XM + WM / 2 + 0.3, 127.5, XE - WE / 2 - 0.4, 127.5)
 arrow(XM, 121.8, XM, 117.4)
 
+# row 3: within-window records
 box(XM, 111.8, WM, 10.5, [
     "Within-window wave records (G7, G8, G9, G10)",
     f"Wave records: {f(in_s)} (4 grades × {f(cp_a)})",
@@ -115,6 +134,7 @@ box(XM, 111.8, WM, 10.5, [
     f"Adolescents with ≥ 1 completed SAPS: {f(in_a)}"], "main")
 arrow(XM, 106.4, XM, 101.9)
 
+# row 4: candidate pairs
 box(XM, 96.2, WM, 10.5, [
     "Candidate pairs (grade t → t+1)",
     f"Pairs: {f(cp)} (3 per adolescent × {f(cp_a)})",
@@ -129,6 +149,7 @@ box(XE, 96.2, WE, 12.5, [
 arrow(XM + WM / 2 + 0.3, 96.2, XE - WE / 2 - 0.4, 96.2)
 arrow(XM, 90.8, XM, 86.3)
 
+# row 5: full-spectrum file
 box(XM, 80.6, WM, 10.5, [
     "Full-spectrum file (sensitivity analyses)",
     f"Transitions: {f(fs)}   Adolescents: {f(fs_a)}",
@@ -142,6 +163,7 @@ box(XE, 80.6, WE, 10.5, [
 arrow(XM + WM / 2 + 0.3, 80.6, XE - WE / 2 - 0.4, 80.6)
 arrow(XM, 75.2, XM, 70.2)
 
+# row 6: primary analytic file
 box(XM, 62.6, WM, 14.5, [
     "Primary analytic file",
     f"Transitions: {f(an)}   Adolescents: {f(an_a)}",
@@ -150,6 +172,7 @@ box(XM, 62.6, WM, 14.5, [
     f"Adolescents with 1 / 2 / 3 transitions: {f(k1)} / {f(k2)} / {f(k3)}",
     f"Transitions without a predictor-wave SAPS: {f(nopred)}"], "main")
 
+# split
 arrow(XM, 55.2, XM, 50.0)
 ax.plot([20, 58], [50.0, 50.0], color="#5A5A7A", lw=1.8, zorder=1)
 arrow(20, 50.0, 20, 45.6)

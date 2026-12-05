@@ -1,3 +1,23 @@
+"""Reviewer 1, comment 9 - per-transition results and their uncertainty.
+
+  T1  Transitions and high-risk transitions by grade transition and by cohort x
+      transition (with the calendar year of the outcome), in the analytic file, the
+      development set and the held-out set.
+  T2  Held-out per-transition AUROC for all six classifiers and for the SAPS sum used
+      as a ranking with no model, with a joint adolescent-level cluster bootstrap that
+      yields CIs for every between-transition difference and a 2-df Wald test of equal
+      AUROC across the three transitions.
+  T3  The same on the 5-fold out-of-fold predictions of the development set, which
+      hold about 140 high-risk transitions per stratum rather than about 30.
+  T4  Cohort x transition: (a) development out-of-fold within each cohort, (b) the
+      whole-cohort holdouts (train m1 -> test e4 and the reverse), (c) the frozen
+      held-out predictions by cohort.
+  T5  The trajectory columns (SAPS baseline, change, slope) are constant at the first
+      transition by construction; the primary model is refitted without them to test
+      whether the first-transition deficit is explained by their absence.
+
+Writes revision_R1/results/transition_uncertainty.csv (once, at the end).
+"""
 import io
 import os
 import sys
@@ -80,6 +100,8 @@ cohort = np.where(df["COHORT_SRC_e4"].astype(int).values == 1, "e4", "m1")
 saps = df["SP_SUM"].astype(float).values
 dev, te = next(GroupShuffleSplit(n_splits=1, test_size=0.20,
                                 random_state=SEED).split(X, y, groups=ids))
+# the SAPS sum used as a model-free score: missing values take the development
+# median, exactly as in raw_saps_benchmark.py (Section 3.7)
 saps_raw = saps.copy()
 saps = np.where(np.isnan(saps), np.nanmedian(saps[dev]), saps)
 TP = pd.read_csv(_paths.TEST_PREDICTIONS)
@@ -90,6 +112,7 @@ OOF = np.load(os.path.join(RES, "oof_dev_xgboost.npy"))
 LOC = np.load(os.path.join(RES, "local_test_xgboost.npy"))
 rows = []
 
+
 def fast_auc(yt, s):
     pos = yt == 1
     n1, n0 = pos.sum(), (~pos).sum()
@@ -98,13 +121,17 @@ def fast_auc(yt, s):
     r = rankdata(s)
     return (r[pos].sum() - n1 * (n1 + 1) / 2) / (n1 * n0)
 
+
 def groups(gid):
     out = {}
     for i, g in enumerate(gid):
         out.setdefault(g, []).append(i)
     return {k: np.asarray(v) for k, v in out.items()}
 
+
 def strat_boot(yv, scores, gid, strata, levels, tag, extra=None):
+    """Joint adolescent-level cluster bootstrap of per-stratum AUROC for several
+    scores, with pairwise between-stratum differences and a 2-df Wald test."""
     extra = extra or {}
     grp = groups(gid)
     keys = np.array(list(grp.keys()))
@@ -150,6 +177,7 @@ def strat_boot(yv, scores, gid, strata, levels, tag, extra=None):
                          AUROC=Q, p=float(chi2.sf(Q, 2)), **extra))
     return pt
 
+
 def show(tag, sn, **flt):
     R = pd.DataFrame(rows)
     sel = (R.score == sn)
@@ -165,6 +193,7 @@ def show(tag, sn, **flt):
         print(f"    Wald test of equal AUROC across transitions: chi2(2) {r.AUROC:.2f}, "
               f"p {r.p:.2f}")
 
+
 def pipe():
     return ImbPipeline([("imp", SimpleImputer(strategy="median")),
                         ("smote_enn", SMOTEENN(random_state=SEED)),
@@ -173,6 +202,8 @@ def pipe():
                                                   tree_method="hist", n_jobs=-1,
                                                   verbosity=0))])
 
+
+# --------------------------------------------------------------------------- #
 print("=" * 78)
 print("T1  EVENT COUNTS BY TRANSITION AND BY COHORT x TRANSITION")
 print("=" * 78)
@@ -191,6 +222,7 @@ for part, idx in (("analytic", np.arange(len(y))), ("development", dev), ("test"
             print(f"  {part:<12} {t:<8} {c:<4} n {n:>5,}  events {e:>4}  "
                   f"({100 * e / n:.2f} %)")
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("T2  HELD-OUT SET: PER-TRANSITION AUROC AND BETWEEN-TRANSITION DIFFERENCES")
 print("=" * 78)
@@ -201,6 +233,7 @@ for sn in ("XGBoost", "SAPS sum (no model)"):
     print(f"  {sn}")
     show("T2_test", sn)
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("T3  DEVELOPMENT SET, 5-FOLD OUT-OF-FOLD PREDICTIONS (about 140 events each)")
 print("=" * 78)
@@ -210,6 +243,7 @@ for sn in ("XGBoost", "SAPS sum (no model)"):
     print(f"  {sn}")
     show("T3_oof", sn)
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("T4  COHORT x TRANSITION")
 print("=" * 78)
@@ -243,12 +277,14 @@ for c in ("m1", "e4"):
     print(f"  cohort {c}")
     show("T4c_test_cohort", "XGBoost", cohort=c)
 
+# --------------------------------------------------------------------------- #
 print("\n" + "=" * 78)
 print("T5  TRAJECTORY FEATURES AND THE FIRST TRANSITION")
 print("=" * 78)
 for t in TR:
     m = trans == t
     rows.append(dict(analysis="T5_trajectory_values", stratum=t,
+                     # proportions among non-missing values
                      delta_nonzero=float(pd.Series(df["SP_SUM_DELTA"].values[m])
                                          .dropna().ne(0).mean()),
                      slope_nonzero=float(pd.Series(df["SP_SUM_SLOPE"].values[m])

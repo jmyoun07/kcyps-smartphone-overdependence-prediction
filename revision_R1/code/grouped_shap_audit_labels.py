@@ -1,3 +1,9 @@
+"""The submitted grouping rule (internal group names), shared by the figure scripts.
+
+The names are internal keys; revnumbers.lab() gives the reader-facing construct
+names (minor comment 9).
+"""
+
 FEATURE_LABELS = {
     "SP_MEAN": "SAPS mean score", "SP_SUM": "SAPS sum score",
     "SP_TOLERANCE": "SAPS tolerance", "SP_WITHDRAWAL": "SAPS withdrawal",
@@ -22,6 +28,7 @@ _DOM = [("YPSY1", "Self-esteem"), ("YPSY2", "Depression"), ("YPSY3", "Social anx
         ("P_PPHY", "Parent health"), ("P_PFBRT", "Father info"),
         ("P_PYBRT", "Mother info"), ("P_PHOM", "Household structure"),
         ("P_PINC", "Household income")]
+
 
 def group_of(code):
     if code in FEATURE_LABELS:

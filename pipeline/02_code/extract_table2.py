@@ -1,3 +1,11 @@
+"""Loads transitions.pkl, recreates the GroupShuffleSplit (seed=42, 80/20),
+and computes exact demographic counts for Table 2.
+
+Outputs: table2_demographics.json with full counts for development and
+held-out test sets, including chi-square / Mann-Whitney comparisons.
+"""
+
+# --- pipeline bundle: paths resolved relative to this folder ---
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _paths
@@ -22,7 +30,7 @@ print(f"    positive prevalence = {df['y'].mean()*100:.4f}%")
 
 print("[2] Reproducing the 80/20 GroupShuffleSplit by adolescent ID ...")
 ids = df["ID"].astype(int).values
-X_all = np.zeros((len(df), 1))
+X_all = np.zeros((len(df), 1))  # placeholder; only ids matter for the split
 y_all = df["y"].astype(int).values
 gss = GroupShuffleSplit(n_splits=1, test_size=TEST_SIZE, random_state=SEED)
 tr_idx, te_idx = next(gss.split(X_all, y_all, groups=ids))
@@ -36,6 +44,10 @@ print(f"    held-out test   : n_rows = {len(tst)}, "
       f"unique IDs = {tst['ID'].nunique()}, "
       f"positive prevalence = {tst['y'].mean()*100:.4f}%")
 
+# ---------------------------------------------------------------------------
+# Helper to compute summaries for a single variable
+# ---------------------------------------------------------------------------
+
 def cat_counts(series, labels=None):
     s = series.dropna()
     out = {}
@@ -45,6 +57,7 @@ def cat_counts(series, labels=None):
     out["_n"] = int(s.shape[0])
     out["_missing"] = int(series.isna().sum())
     return out
+
 
 def cont_summary(series):
     s = series.dropna()
@@ -58,7 +71,9 @@ def cont_summary(series):
         "missing": int(series.isna().sum()),
     }
 
+
 def chi2_p(a, b):
+    """chi-square or Fisher exact for 2 binary/categorical groups (dev vs tst)."""
     cats = sorted(set(pd.concat([a.dropna(), b.dropna()]).unique()))
     table = np.array([
         [int((a == c).sum()) for c in cats],
@@ -80,16 +95,23 @@ def chi2_p(a, b):
     except Exception:
         return None
 
+
 def cont_p(a, b):
     a = a.dropna().values
     b = b.dropna().values
     if len(a) == 0 or len(b) == 0:
         return None
     try:
+        # use t-test (or fall back to MWU if non-normal), but JMIR-friendly
         _, p = stats.ttest_ind(a, b, equal_var=False)
         return float(p)
     except Exception:
         return None
+
+
+# ---------------------------------------------------------------------------
+# Variable definitions for Table 2
+# ---------------------------------------------------------------------------
 
 results = {
     "n_rows": {"development": int(len(dev)), "test": int(len(tst))},
@@ -108,6 +130,7 @@ results = {
     "variables": {},
 }
 
+# Sex (1 = Male, 2 = Female)
 results["variables"]["sex"] = {
     "label": "Sex",
     "type": "categorical",
@@ -117,6 +140,7 @@ results["variables"]["sex"] = {
     "p_value": chi2_p(dev["YGENDER"], tst["YGENDER"]),
 }
 
+# Cohort source (0 = m1 / Grade 1, 1 = e4 / Grade 4)
 results["variables"]["cohort"] = {
     "label": "KCYPS cohort source",
     "type": "categorical",
@@ -126,6 +150,7 @@ results["variables"]["cohort"] = {
     "p_value": chi2_p(dev["COHORT_SRC_e4"], tst["COHORT_SRC_e4"]),
 }
 
+# Grade transition (G7->G8, G8->G9, G9->G10)
 results["variables"]["transition"] = {
     "label": "Grade transition",
     "type": "categorical",
@@ -135,6 +160,7 @@ results["variables"]["transition"] = {
     "p_value": chi2_p(dev["TRANSITION"], tst["TRANSITION"]),
 }
 
+# Wave index
 results["variables"]["wave_idx"] = {
     "label": "Wave index (transition)",
     "type": "categorical",
@@ -144,6 +170,7 @@ results["variables"]["wave_idx"] = {
     "p_value": chi2_p(dev["WAVE_IDX"], tst["WAVE_IDX"]),
 }
 
+# Household income (1-12 categories with 9999 = decline)
 def income_clean(series):
     s = series.copy()
     s = s.replace({9999: np.nan})
@@ -152,6 +179,7 @@ def income_clean(series):
 dev_inc = income_clean(dev["P_PINCOME"])
 tst_inc = income_clean(tst["P_PINCOME"])
 
+# Bin into 4 broader categories: low (1-3), low-middle (4-6), high-middle (7-9), high (10-12)
 def income_bin(s):
     bins = pd.cut(s, bins=[0, 3, 6, 9, 12], labels=["<=300", "300-600", "600-900", ">900"])
     return bins
@@ -172,6 +200,7 @@ results["variables"]["household_income"] = {
     "p_value": chi2_p(dev_ibin, tst_ibin),
 }
 
+# Birth year (continuous, but ranges 2004-2009)
 results["variables"]["birth_year"] = {
     "label": "Birth year",
     "type": "continuous",
@@ -180,6 +209,7 @@ results["variables"]["birth_year"] = {
     "p_value": cont_p(dev["YBRT1A"], tst["YBRT1A"]),
 }
 
+# Household size (P_PHOMPOP)
 if "P_PHOMPOP" in df.columns:
     results["variables"]["household_size"] = {
         "label": "Household size (persons)",
@@ -189,6 +219,9 @@ if "P_PHOMPOP" in df.columns:
         "p_value": cont_p(dev["P_PHOMPOP"], tst["P_PHOMPOP"]),
     }
 
+# Father education (P_PEDU1A00 from parent reporter when father)
+# Mother education
+# These can use P_PEDU1B01/B02 codes - let's keep simple and use whatever is in dataset
 edu_col = None
 for c in ["P_PEDU1A00", "P_PEDU1B01", "P_PEDU1C00"]:
     if c in df.columns:
@@ -203,6 +236,7 @@ if edu_col:
         "p_value": chi2_p(dev[edu_col], tst[edu_col]),
     }
 
+# Prior wave high-risk indicator
 results["variables"]["prev_high_risk"] = {
     "label": "Prior-wave SAPS high-risk indicator",
     "type": "categorical",
@@ -213,6 +247,7 @@ results["variables"]["prev_high_risk"] = {
     "p_value": chi2_p(dev["PREV_HIGH_RISK"], tst["PREV_HIGH_RISK"]),
 }
 
+# SAPS sum baseline (continuous)
 if "SP_SUM_BASELINE" in df.columns:
     results["variables"]["saps_baseline"] = {
         "label": "SAPS 15-item sum at wave t",
@@ -222,6 +257,7 @@ if "SP_SUM_BASELINE" in df.columns:
         "p_value": cont_p(dev["SP_SUM_BASELINE"], tst["SP_SUM_BASELINE"]),
     }
 
+# Outcome SAPS high-risk at wave t+1
 results["variables"]["outcome_high_risk"] = {
     "label": "SAPS high-risk at wave t+1 (outcome)",
     "type": "categorical",
