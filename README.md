@@ -1,6 +1,6 @@
 # Predicting next-wave high-risk smartphone overdependence in Korean adolescents
 
-[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.23131942.svg)](https://doi.org/10.5281/zenodo.23131942)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.24867459.svg)](https://doi.org/10.5281/zenodo.24867459)
 
 Analysis code for a longitudinal prediction study using the Korean Children and
 Youth Panel Survey (KCYPS) 2018. Predictors measured at grade *t* estimate
@@ -132,7 +132,7 @@ exempt as secondary analysis of publicly available de-identified data
 
 Song D, Lee Y-S, Youn B-Y. Analysis code for predicting next-wave high-risk
 smartphone overdependence in Korean adolescents (KCYPS 2018). Zenodo.
-<https://doi.org/10.5281/zenodo.23131942>
+<https://doi.org/10.5281/zenodo.24867459>
 
 The DOI above always resolves to the latest version. Machine-readable metadata is
 in `CITATION.cff`.
